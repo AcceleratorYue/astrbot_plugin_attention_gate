@@ -1,5 +1,62 @@
 # Changelog
 
+## 0.10.0 (2026-11-29)
+统一运行模式与语义判定，新增发送前复核、SQLite trace/只读 WebUI 与可选图片视觉。
+
+### 判定
+- 新增 `decision_policy`：`balanced`（默认）/ `legacy`（完整保留 v0.9.4 硬门，回滚用）。
+- balanced 下硬门只剩风险（`is_risky` 达到 `risk_threshold`）和明确终止语（`decision_explicit_stop_hard=true` 时，覆盖“别说了/不用回了/到此为止/闭嘴/不聊了”等）。
+- `is_answer_seeking`、`is_complete_turn`、`has_reply_hook`、`is_good_moment`、`is_directed_elsewhere`、`interest_low` 改为软否决/分值，不再单独一票否决；点名、冲动、延续、新价值可覆盖软否决。
+- 未说完（`is_complete_turn` 低于阈值且无点名/延续）返回 `wait`，等后续消息再判断，不再永久静默。
+- 提问救援：未解决 + 回复价值达到 `question_reply_value_threshold`（新增，默认 1.35）+ 人格/群话题/冲动/点名至少一项时可以回复；旧版被 `answer_seeking` 硬门误杀的问题不再必然漏掉。
+- 新增本地语义信号 `already_answered`、`conversation_closed`、`others_talking`、`repetition`、`new_value_hint`（不调用额外模型），用于软否决、救援与重复保护。
+- 判定结果统一为 `DecisionResult`，输出 action / score / confidence / hard_vetoes / soft_vetoes（name、severity、overridden_by）/ positive_signals，写入 `decisions_*.jsonl` 与 trace。
+- 用历史 `decisions_*.jsonl` 回放校准：人格、钩子、时机不再做普适加分（否则回复量约从 7% 升到 20% 以上），只用于问题救援和软否决覆盖。
+- `legacy` 策略保留旧的硬门判定与旧阈值语义，供回滚和回放使用。
+
+### 发送前复核
+- 新增 `on_decorating_result(priority=90000)`：在引用类插件处理之后、真正发送之前复核；对本插件释放/派发的回复生效（经真实发送窗口释放，或主动回复直接派发）。
+- 目标被撤回：默认 `precheck_recall_policy=reaction_allowed`，有 Reply 引用时去掉引用后继续发送、无引用则原样发送，允许对撤回做反应；`drop` 丢弃、`keep` 保留原样；去掉引用后没有内容则取消。
+- 他人已答：默认 `precheck_answered_policy=allow_if_value`，补充/附和/纠错/情绪反应可发；只有回复正文与他人答案相似度达到 `precheck_duplicate_threshold`（默认 0.62），或不超过 12 字且相似度 ≥0.45 的极短重复才丢弃。
+- 明确终止语：默认 `precheck_closed_policy=drop`。
+- 生成期间出现新消息：记录 `new_messages(n)` 和 `revalidate_recorded`，第一版不额外阻塞，保留二次重判接口。
+- 同一主动目标已发送过：丢弃，防止重复回复。
+- 复核结果写 trace `precheck` 事件，拦截写 `cancel` 事件；撤回通过 recall_cancel 兼容的 `drop_buffered_message` 通知获取。
+
+### 模式与迁移
+- 新增 `gate_mode`：`auto`（默认）/ `off` / `shadow` / `enforce`，统一替代旧 `dry_run` / `send_gate_dry_run` 的语义。
+- `off`：不判断、不拦截，消息事件保持原有流转；不写 cooldown/dispatch。
+- `shadow`：完整执行判定并写 `decisions_*.jsonl` 与 SQLite trace，但不进入发送窗口、不 stop、不修改 `ProviderRequest`、不 `request_llm`、不写 cooldown/dispatch；台账与日志用 `would_action` 标记；主动判定本身仍按 `active_reply_settle_seconds` 聚合同一轮消息（与 v0.9.4 观察模式一致）。
+- `enforce`：真实拦截、等待、合并、发送前复核与发送。
+- `gate_mode=auto` 按旧字段迁移：`enable=false` → `off`；`dry_run=true` → `shadow`；`send_gate_enable=true` 且 `send_gate_dry_run=true` → `shadow`；否则 `enforce`。`enable=true` 时首次群聊判断会把迁移结果写入 `decisions_*.jsonl`（`kind=config_migrated`）。
+- `dry_run` / `send_gate_dry_run` 仅迁移用；`send_gate_enforce` 不再作为开关；`send_gate_enable` 仍决定是否启用统一发送窗口；`enable=false` 仍关闭主动判定层。
+- 版本升到 0.10.0，`metadata.yaml` 同步；建议首轮 `gate_mode=shadow` 观察 2–3 天再切 `enforce`；`decision_policy=legacy` 可恢复旧硬门，v0.9.4 tag 保留用于回滚。
+- 不依赖 `astrbot_plugin_debounce`，不与其共享目录；同一群只保留一个回复闸门。
+
+### 追踪与 WebUI
+- 新增 `trace_enable`（默认 true）、`trace_retention_days`（默认 3）、`trace_store_content`（默认 false）。
+- 数据文件 `<插件数据目录>/trace.db`，SQLite WAL；`traces` + `events` 两张表；写入走后台队列批量提交，不阻塞事件循环；读取用短连接；启动时按保留天数自动清理。
+- 默认不存聊天正文，只存 `content_hash`（sha256 前 16 位）/ `content_len`；开启 `trace_store_content` 后保存截断 500 字；图片 URL 去掉 query 参数。
+- 阶段事件：`decision`、`shadow`、`release`、`precheck`、`cancel`、`send`（trace 行 `kind=decision`，按链路实际发生写入）。
+- 新增只读 WebUI：`views/attention-gate/index.html`，通过 AstrBot 官方 bridge SDK 打开；提供概览、近 1 小时/24 小时/7 天统计、最近判定列表、trace 时间线、脱敏 JSON 导出。
+- 新增 5 条只读 GET 路由，注册为 `/<插件名>/webui/status|stats|traces|trace|export`。
+- 不引入独立 Web 服务，不使用外部 CDN；页面与接口只读，不含写操作、SSE 或实时推送。
+
+### 图片视觉
+- 新增 `vision_enable`（默认 false）、`vision_provider_id`、`vision_timeout_seconds`（8）、`vision_max_images`（2）、`vision_cache_seconds`（300）、`vision_fail_policy`（neutral/skip）、`vision_min_text_chars`（8）、`vision_max_summary_chars`（600）。
+- 开启后，目标消息的图片在 Jev 判定前调用 AstrBot 已注册的多模态 Provider 生成有界摘要，注入 Jev state 的 `image_observations`（source / summary / visible_text / relevance / confidence / cache）。
+- 原 `ProviderRequest.image_urls` 不变，图片仍交给主模型；视觉只补充判定信息，不改变图片处理链路。
+- 只缓存摘要不缓存原图（LRU，默认 300 秒）；单实例并发上限 2；超时/异常/空响应按 neutral 降级（或按 skip 跳过剩余图片），不写 trace、不产生硬否决、不拖垮判定窗口。
+- 未开启或 Provider 不可用时行为与 v0.9.4 一致；目前只观察目标消息图片，引用消息/最近消息等来源尚未接入；不做图片生成或编辑。
+
+### 测试
+- 新增 `tests/test_decision_policy.py`：balanced 硬门/软否决/覆盖、wait、提问救援、本地语义信号、legacy 回滚、模式迁移、判定结果结构与 trace 集成。
+- 新增 `tests/test_precheck.py`：撤回去引用、已答允许/重复丢弃、结束丢弃/保留、新消息只记录、相似度上报。
+- 新增 `tests/test_trace_store.py`：建表/WAL、读写与事件顺序、统计与窗口、启动清理、默认脱敏与开正文截断、异常与关闭降级。
+- 新增 `tests/test_web_api.py`：5 条路由注册、status/stats/traces/trace/export 载荷、参数边界、导出脱敏、真实 store 联动。
+- 新增 `tests/test_vision.py`：开关与热更新、摘要与相关性启发式、缓存命中/过期、图片数量截断与去重、超时/异常/空响应降级、neutral/skip 策略、并发与自定义提示词。
+- 既有发送窗口、晚到 root、取消/超时冷却回滚、revalidate、ONNX 模型来源等用例保留。
+
 ## 0.9.4 (2026-11-28)
 修复晚到 root 的门控失效、取消路径冷却泄漏，并移除旧 debounce 依赖与个人化默认值。
 

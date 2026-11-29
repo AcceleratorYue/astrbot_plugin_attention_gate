@@ -1,0 +1,927 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>关注门控 · 可观测性</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f4f6fb;
+      --panel: #ffffff;
+      --panel-alt: #f8f9fd;
+      --text: #1d2333;
+      --muted: #69718a;
+      --line: #e3e7f2;
+      --accent: #4f63e6;
+      --accent-weak: rgba(79, 99, 230, 0.10);
+      --ok: #2f9e68;
+      --warn: #b9821f;
+      --danger: #cf3f4b;
+      --shadow: 0 1px 2px rgba(20, 28, 60, 0.05), 0 8px 24px rgba(20, 28, 60, 0.04);
+    }
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --bg: #11131a;
+      --panel: #1a1e29;
+      --panel-alt: #202532;
+      --text: #e8ebf5;
+      --muted: #9aa3ba;
+      --line: #2d3444;
+      --accent: #7d8cff;
+      --accent-weak: rgba(125, 140, 255, 0.15);
+      --ok: #5ecb91;
+      --warn: #e0b054;
+      --danger: #ff7a85;
+      --shadow: none;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) {
+        color-scheme: dark;
+        --bg: #11131a;
+        --panel: #1a1e29;
+        --panel-alt: #202532;
+        --text: #e8ebf5;
+        --muted: #9aa3ba;
+        --line: #2d3444;
+        --accent: #7d8cff;
+        --accent-weak: rgba(125, 140, 255, 0.15);
+        --ok: #5ecb91;
+        --warn: #e0b054;
+        --danger: #ff7a85;
+        --shadow: none;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font: 14px/1.6 system-ui, "Microsoft YaHei", "PingFang SC", sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    main { max-width: 1080px; margin: 0 auto; padding: 24px 18px 56px; }
+    header.page-head {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: flex-start;
+      justify-content: space-between;
+      margin-bottom: 16px;
+    }
+    h1 { font-size: 21px; margin: 0 0 4px; }
+    .sub { color: var(--muted); font-size: 13px; margin: 0; }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    .field {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    select {
+      font: inherit;
+      font-size: 13px;
+      padding: 6px 9px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--panel);
+      color: var(--text);
+    }
+    button {
+      font: inherit;
+      font-size: 13px;
+      padding: 7px 14px;
+      border: 1px solid var(--line);
+      border-radius: 9px;
+      background: var(--panel);
+      color: var(--text);
+      cursor: pointer;
+    }
+    button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    button.primary:hover:not(:disabled) { color: #fff; opacity: 0.9; }
+    button:disabled, select:disabled { opacity: 0.5; cursor: not-allowed; }
+    button:focus-visible, select:focus-visible, tr:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+    .banner {
+      padding: 10px 14px;
+      border-radius: 10px;
+      border: 1px solid var(--line);
+      background: var(--accent-weak);
+      font-size: 13px;
+      margin-bottom: 14px;
+      word-break: break-word;
+    }
+    .banner.error { color: var(--danger); border-color: var(--danger); background: transparent; }
+    .cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      gap: 12px;
+      margin-bottom: 8px;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 14px 16px;
+      box-shadow: var(--shadow);
+      min-width: 0;
+    }
+    .card-label { display: block; font-size: 12px; color: var(--muted); }
+    .card-value {
+      display: block;
+      font-size: 22px;
+      font-weight: 600;
+      line-height: 1.3;
+      margin-top: 4px;
+      word-break: break-word;
+    }
+    .card-hint { display: block; font-size: 12px; color: var(--muted); margin-top: 2px; }
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+    .status { min-height: 18px; font-size: 12px; color: var(--muted); margin: 8px 0 0; }
+    .status.error { color: var(--danger); }
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 16px;
+      margin-top: 16px;
+      box-shadow: var(--shadow);
+      min-width: 0;
+    }
+    .panel-head {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 10px;
+    }
+    .panel h2 { font-size: 15px; margin: 0; }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; min-width: 560px; }
+    th, td {
+      text-align: left;
+      padding: 9px 8px;
+      border-bottom: 1px solid var(--line);
+      vertical-align: top;
+    }
+    th { color: var(--muted); font-weight: 500; font-size: 12px; white-space: nowrap; }
+    tbody tr { cursor: pointer; }
+    tbody tr:hover, tbody tr:focus-visible { background: var(--panel-alt); }
+    td.reason-cell { max-width: 280px; }
+    .reason-text { display: inline-block; word-break: break-word; }
+    .pill {
+      display: inline-block;
+      padding: 1px 9px;
+      border-radius: 99px;
+      border: 1px solid var(--line);
+      background: var(--panel-alt);
+      font-size: 12px;
+      white-space: nowrap;
+    }
+    .pill.action-reply { color: var(--ok); border-color: var(--ok); background: transparent; }
+    .pill.action-silence { color: var(--muted); }
+    .pill.action-wait { color: var(--warn); border-color: var(--warn); background: transparent; }
+    .pill.action-drop { color: var(--danger); border-color: var(--danger); background: transparent; }
+    .pill.stage { color: var(--accent); border-color: var(--accent); background: transparent; }
+    .empty { color: var(--muted); padding: 18px 4px; text-align: center; }
+    .meta-grid {
+      display: grid;
+      grid-template-columns: max-content minmax(0, 1fr);
+      gap: 6px 16px;
+      font-size: 13px;
+      margin: 0;
+    }
+    .meta-grid dt { color: var(--muted); }
+    .meta-grid dd { margin: 0; word-break: break-all; }
+    .timeline {
+      list-style: none;
+      margin: 16px 0 0;
+      padding: 0 0 0 14px;
+      border-left: 2px solid var(--line);
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .ev-head { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 6px; }
+    .ev-time { color: var(--muted); font-size: 12px; }
+    .timeline pre {
+      margin: 0;
+      padding: 10px 12px;
+      background: var(--panel-alt);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      font: 12px/1.55 ui-monospace, Consolas, monospace;
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 280px;
+      overflow: auto;
+    }
+    .muted { color: var(--muted); }
+    footer.page-foot { color: var(--muted); font-size: 12px; margin-top: 20px; }
+    footer.page-foot code {
+      font-family: ui-monospace, Consolas, monospace;
+      background: var(--panel-alt);
+      padding: 0 4px;
+      border-radius: 4px;
+    }
+    @media (max-width: 640px) {
+      main { padding: 16px 12px 44px; }
+      h1 { font-size: 18px; }
+      .card-value { font-size: 18px; }
+      .panel { padding: 12px; }
+      .meta-grid { grid-template-columns: minmax(0, 1fr); gap: 0; }
+      .meta-grid dt { margin-top: 6px; }
+      td.reason-cell { max-width: 180px; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <header class="page-head">
+    <div>
+      <h1>关注门控 · 可观测性</h1>
+      <p class="sub">只读查看运行模式、最近判定与 trace 时间线；导出数据已脱敏。</p>
+    </div>
+    <div class="toolbar">
+      <label class="field">统计窗口
+        <select id="window">
+          <option value="1h">近 1 小时</option>
+          <option value="24h" selected>近 24 小时</option>
+          <option value="7d">近 7 天</option>
+        </select>
+      </label>
+      <button id="refresh" class="primary" type="button">刷新</button>
+    </div>
+  </header>
+
+  <div id="banner" class="banner" hidden></div>
+
+  <section class="cards" aria-label="概览">
+    <div class="card">
+      <span class="card-label">运行模式</span>
+      <strong class="card-value" id="card-mode">-</strong>
+      <span class="card-hint" id="card-mode-hint">加载中…</span>
+    </div>
+    <div class="card">
+      <span class="card-label" id="card-total-label">今日判定数</span>
+      <strong class="card-value" id="card-total">-</strong>
+      <span class="card-hint" id="card-total-hint">加载中…</span>
+    </div>
+    <div class="card">
+      <span class="card-label">回复 / 静默</span>
+      <strong class="card-value" id="card-actions">-</strong>
+      <span class="card-hint" id="card-actions-hint">加载中…</span>
+    </div>
+    <div class="card">
+      <span class="card-label">trace 数 · 近 1 小时</span>
+      <strong class="card-value" id="card-recent">-</strong>
+      <span class="card-hint" id="card-recent-hint">加载中…</span>
+    </div>
+    <div class="card" id="card-runtime" hidden>
+      <span class="card-label">运行统计</span>
+      <div class="chips" id="runtime-chips"></div>
+    </div>
+  </section>
+  <p id="overview-status" class="status" role="status" aria-live="polite"></p>
+
+  <section class="panel" aria-label="最近判定">
+    <div class="panel-head">
+      <h2>最近判定</h2>
+      <div class="toolbar">
+        <label class="field">动作
+          <select id="action-filter">
+            <option value="">全部</option>
+            <option value="reply">回复</option>
+            <option value="silence">静默</option>
+            <option value="wait">等待</option>
+            <option value="drop">丢弃</option>
+          </select>
+        </label>
+        <label class="field">数量
+          <select id="limit">
+            <option value="20">20</option>
+            <option value="50" selected>50</option>
+            <option value="100">100</option>
+            <option value="200">200</option>
+          </select>
+        </label>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>时间</th>
+            <th>群</th>
+            <th>动作</th>
+            <th>分数</th>
+            <th>原因</th>
+            <th>事件</th>
+          </tr>
+        </thead>
+        <tbody id="trace-rows"></tbody>
+      </table>
+    </div>
+    <div id="traces-empty" class="empty" hidden>暂无判定记录。</div>
+    <p id="traces-status" class="status" role="status" aria-live="polite"></p>
+  </section>
+
+  <section class="panel" id="detail-panel" aria-label="trace 详情" hidden>
+    <div class="panel-head">
+      <h2>Trace 详情</h2>
+      <button id="close-detail" type="button">关闭</button>
+    </div>
+    <dl class="meta-grid" id="detail-meta"></dl>
+    <ol class="timeline" id="timeline"></ol>
+    <p id="detail-status" class="status" role="status" aria-live="polite"></p>
+  </section>
+
+  <section class="panel" aria-label="导出">
+    <div class="panel-head">
+      <h2>导出 JSON</h2>
+      <div class="toolbar">
+        <label class="field">天数
+          <select id="export-days">
+            <option value="1">1 天</option>
+            <option value="3" selected>3 天</option>
+            <option value="7">7 天</option>
+            <option value="14">14 天</option>
+          </select>
+        </label>
+        <button id="export" type="button">下载 JSON</button>
+      </div>
+    </div>
+    <p class="muted" style="margin:0;font-size:13px">
+      导出窗口内最多 500 条 trace。正文原文不会包含在导出文件中，只保留
+      <code>content_hash</code> 与 <code>content_len</code>。
+    </p>
+    <p id="export-status" class="status" role="status" aria-live="polite"></p>
+  </section>
+
+  <footer class="page-foot">
+    数据来自插件本地 SQLite trace 存储，页面只读；如需更多记录请在插件配置中调整
+    <code>trace_retention_days</code>。
+  </footer>
+</main>
+
+<script src="/api/plugin/page/bridge-sdk.js"></script>
+<script>
+(function () {
+  "use strict";
+
+  var api = window.AstrBotPluginPage || window.AstrBotPluginView;
+  var state = { window: "24h", traces: [] };
+
+  var ACTION_LABELS = {
+    reply: "回复",
+    silence: "静默",
+    wait: "等待",
+    drop: "丢弃",
+    shadow: "影子",
+    dry_run: "试运行"
+  };
+  var MODE_LABELS = { off: "关闭", shadow: "影子", enforce: "执行" };
+  var WINDOW_LABELS = { "1h": "近 1 小时", "24h": "近 24 小时", "7d": "近 7 天" };
+  var EMPTY_TEXT = "暂无判定记录。";
+  var REQUEST_TIMEOUT_MS = 15000;
+
+  function $(id) {
+    return document.getElementById(id);
+  }
+
+  function node(tag, className, text) {
+    var element = document.createElement(tag);
+    if (className) {
+      element.className = className;
+    }
+    if (text !== undefined && text !== null) {
+      element.textContent = String(text);
+    }
+    return element;
+  }
+
+  function td(text) {
+    return node("td", null, text);
+  }
+
+  function setText(id, text) {
+    var element = $(id);
+    if (element) {
+      element.textContent = String(text);
+    }
+  }
+
+  function setStatus(id, text, isError) {
+    var element = $(id);
+    if (!element) {
+      return;
+    }
+    element.textContent = text || "";
+    element.className = "status" + (isError ? " error" : "");
+  }
+
+  function setBanner(text, isError) {
+    var element = $("banner");
+    if (!text) {
+      element.hidden = true;
+      element.textContent = "";
+      element.className = "banner";
+      return;
+    }
+    element.hidden = false;
+    element.textContent = text;
+    element.className = "banner" + (isError ? " error" : "");
+  }
+
+  function errorText(error) {
+    if (error && error.message) {
+      return String(error.message);
+    }
+    return String(error || "未知错误");
+  }
+
+  function formatScore(value) {
+    if (value === null || value === undefined || value === "") {
+      return "-";
+    }
+    var number = Number(value);
+    if (!Number.isFinite(number)) {
+      return "-";
+    }
+    return String(Math.round(number * 1000) / 1000);
+  }
+
+  function formatTs(ts) {
+    var number = Number(ts);
+    if (!Number.isFinite(number) || number <= 0) {
+      return "";
+    }
+    try {
+      return new Date(number * 1000).toLocaleString("zh-CN", { hour12: false });
+    } catch (error) {
+      return "";
+    }
+  }
+
+  function actionLabel(value) {
+    if (!value) {
+      return "-";
+    }
+    return ACTION_LABELS[value] || String(value);
+  }
+
+  function modeLabel(value) {
+    if (!value) {
+      return "-";
+    }
+    return MODE_LABELS[value] || String(value);
+  }
+
+  function windowLabel(value) {
+    return WINDOW_LABELS[value] || String(value || "");
+  }
+
+  function actionClass(value) {
+    if (value && Object.prototype.hasOwnProperty.call(ACTION_LABELS, value)) {
+      return " action-" + value;
+    }
+    return "";
+  }
+
+  function fileStamp() {
+    var now = new Date();
+    function pad(number) {
+      return String(number).padStart(2, "0");
+    }
+    return (
+      String(now.getFullYear()) +
+      pad(now.getMonth() + 1) +
+      pad(now.getDate()) +
+      "-" +
+      pad(now.getHours()) +
+      pad(now.getMinutes()) +
+      pad(now.getSeconds())
+    );
+  }
+
+  function prettyData(data) {
+    if (data === undefined || data === null) {
+      return "(无数据)";
+    }
+    var text;
+    if (typeof data === "string") {
+      text = data;
+    } else {
+      try {
+        text = JSON.stringify(data, null, 2);
+      } catch (error) {
+        text = String(data);
+      }
+    }
+    if (typeof text !== "string") {
+      text = String(text);
+    }
+    return text.length > 4000 ? text.slice(0, 4000) + "\n…（已截断）" : text;
+  }
+
+  function shortValue(value) {
+    if (value === null || value === undefined) {
+      return "-";
+    }
+    var text;
+    if (typeof value === "object") {
+      try {
+        text = JSON.stringify(value);
+      } catch (error) {
+        text = String(value);
+      }
+    } else {
+      text = String(value);
+    }
+    return text.length > 40 ? text.slice(0, 40) + "…" : text;
+  }
+
+  function withTimeout(promise, timeoutMs, message) {
+    return new Promise(function (resolve, reject) {
+      var timer = setTimeout(function () {
+        reject(new Error(message));
+      }, timeoutMs);
+      Promise.resolve(promise).then(
+        function (value) {
+          clearTimeout(timer);
+          resolve(value);
+        },
+        function (error) {
+          clearTimeout(timer);
+          reject(error);
+        }
+      );
+    });
+  }
+
+  function getJson(endpoint, params) {
+    // bridge 的 endpoint 不允许带 "?"（会报 Plugin bridge endpoint is invalid），
+    // 查询参数必须走官方 apiGet(endpoint, params) 的第二个参数。
+    return withTimeout(
+      api.apiGet(endpoint, params || {}),
+      REQUEST_TIMEOUT_MS,
+      "接口调用超时（" + REQUEST_TIMEOUT_MS / 1000 + " 秒），请刷新页面重试"
+    );
+  }
+
+  function disableControls() {
+    var controls = document.querySelectorAll("button, select");
+    for (var index = 0; index < controls.length; index += 1) {
+      controls[index].disabled = true;
+    }
+  }
+
+  function showBridgeMissing() {
+    disableControls();
+    setBanner(
+      "页面桥接未加载：请从 AstrBot 的「插件管理 → 关注门控」打开本页面，或刷新页面重试。",
+      true
+    );
+    setStatus("overview-status", "页面桥接未加载，无法读取数据。", true);
+    setStatus("traces-status", "页面桥接未加载，无法读取数据。", true);
+    $("traces-empty").hidden = false;
+    $("traces-empty").textContent = "页面桥接未加载，无法读取数据。";
+  }
+
+  function renderRuntime(runtime) {
+    var card = $("card-runtime");
+    var chips = $("runtime-chips");
+    chips.replaceChildren();
+    if (!runtime || typeof runtime !== "object" || Array.isArray(runtime)) {
+      card.hidden = true;
+      return;
+    }
+    var entries = Object.entries(runtime).slice(0, 8);
+    if (!entries.length) {
+      card.hidden = true;
+      return;
+    }
+    for (var index = 0; index < entries.length; index += 1) {
+      var key = entries[index][0];
+      var value = entries[index][1];
+      chips.appendChild(node("span", "pill", key + "：" + shortValue(value)));
+    }
+    card.hidden = false;
+  }
+
+  async function loadStatus() {
+    try {
+      var data = await getJson("webui/status");
+      if (!data || data.ok === false) {
+        throw new Error((data && data.error) || "状态接口返回失败");
+      }
+      setText("card-mode", modeLabel(data.mode));
+      setText(
+        "card-mode-hint",
+        "v" + (data.version || "-") + " · trace " + (data.trace_enabled ? "已启用" : "未启用")
+      );
+      setText("card-recent", data.recent_count == null ? "0" : String(data.recent_count));
+      setText("card-recent-hint", "近 1 小时写入的 trace 数");
+      renderRuntime(data.runtime);
+      setStatus("overview-status", "状态已更新，数据时间为 " + (data.now_text || "-"), false);
+      if (!data.trace_enabled && data.store_available) {
+        setBanner(
+          "trace 存储未启用（trace_enable=false）：新的判定不会写入，页面只展示历史数据。",
+          false
+        );
+      } else if (!data.trace_enabled) {
+        setBanner("trace 存储不可用：无法读取判定记录，请检查插件数据目录权限。", true);
+      }
+    } catch (error) {
+      setText("card-mode", "-");
+      setText("card-mode-hint", "状态加载失败");
+      setStatus("overview-status", "状态加载失败：" + errorText(error), true);
+    }
+  }
+
+  async function loadStats() {
+    setText("card-total-label", "判定数 · " + windowLabel(state.window));
+    try {
+      var data = await getJson("webui/stats", { window: state.window });
+      if (!data || data.ok === false) {
+        throw new Error((data && data.error) || "统计接口返回失败");
+      }
+      var byAction = data.by_action && typeof data.by_action === "object" ? data.by_action : {};
+      setText("card-total", data.total == null ? "0" : String(data.total));
+      setText(
+        "card-total-hint",
+        "平均分 " + formatScore(data.avg_score) +
+          " · 发送失败 " + (data.send_failed == null ? "0" : String(data.send_failed))
+      );
+      setText(
+        "card-actions",
+        String(byAction.reply || 0) + " / " + String(byAction.silence || 0)
+      );
+      setText(
+        "card-actions-hint",
+        "等待 " + String(byAction.wait || 0) + " · 丢弃 " + String(byAction.drop || 0)
+      );
+    } catch (error) {
+      setText("card-total", "-");
+      setText("card-total-hint", "统计加载失败");
+      setText("card-actions", "-");
+      setText("card-actions-hint", "");
+      setStatus("overview-status", "统计加载失败：" + errorText(error), true);
+    }
+  }
+
+  function renderTraces() {
+    var tbody = $("trace-rows");
+    tbody.replaceChildren();
+    var traces = state.traces;
+    if (!traces.length) {
+      $("traces-empty").hidden = false;
+      $("traces-empty").textContent = EMPTY_TEXT;
+      return;
+    }
+    $("traces-empty").hidden = true;
+    for (var index = 0; index < traces.length; index += 1) {
+      (function (trace) {
+        var row = document.createElement("tr");
+        row.tabIndex = 0;
+        row.setAttribute("role", "button");
+        row.title = "点击查看该 trace 的详情时间线";
+        row.appendChild(td(trace.time || formatTs(trace.ts) || "-"));
+        row.appendChild(td(trace.group_id || "-"));
+        var actionCell = document.createElement("td");
+        actionCell.appendChild(
+          node("span", "pill" + actionClass(trace.action), actionLabel(trace.action))
+        );
+        row.appendChild(actionCell);
+        row.appendChild(td(formatScore(trace.score)));
+        var reasonCell = document.createElement("td");
+        reasonCell.className = "reason-cell";
+        reasonCell.appendChild(node("span", "reason-text", trace.reason || "-"));
+        row.appendChild(reasonCell);
+        row.appendChild(td(String(trace.event_count == null ? 0 : trace.event_count)));
+        function open() {
+          openDetail(trace.trace_id);
+        }
+        row.addEventListener("click", open);
+        row.addEventListener("keydown", function (event) {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            open();
+          }
+        });
+        tbody.appendChild(row);
+      })(traces[index]);
+    }
+  }
+
+  async function loadTraces() {
+    var limitSelect = $("limit");
+    var actionSelect = $("action-filter");
+    var limit = limitSelect ? limitSelect.value || "50" : "50";
+    var action = actionSelect ? actionSelect.value : "";
+    var params = { limit: limit };
+    if (action) {
+      params.action = action;
+    }
+    state.traces = [];
+    $("trace-rows").replaceChildren();
+    $("traces-empty").hidden = true;
+    setStatus("traces-status", "加载中…", false);
+    try {
+      var data = await getJson("webui/traces", params);
+      if (!data || data.ok === false) {
+        throw new Error((data && data.error) || "列表接口返回失败");
+      }
+      state.traces = Array.isArray(data.traces) ? data.traces : [];
+      renderTraces();
+      setStatus(
+        "traces-status",
+        "共 " + state.traces.length + " 条" + (action ? "（动作：" + actionLabel(action) + "）" : ""),
+        false
+      );
+    } catch (error) {
+      state.traces = [];
+      $("traces-empty").hidden = false;
+      $("traces-empty").textContent = "列表加载失败，请稍后重试。";
+      setStatus("traces-status", "加载失败：" + errorText(error), true);
+    }
+  }
+
+  function renderEvent(event) {
+    var item = document.createElement("li");
+    var head = node("div", "ev-head");
+    var stage = event && event.stage ? event.stage : "(unknown)";
+    head.appendChild(node("span", "pill stage", stage));
+    head.appendChild(node("span", "ev-time", formatTs(event && event.ts) || "-"));
+    item.appendChild(head);
+    var pre = document.createElement("pre");
+    pre.textContent = prettyData(event ? event.data : undefined);
+    item.appendChild(pre);
+    return item;
+  }
+
+  function renderDetail(trace) {
+    var meta = $("detail-meta");
+    meta.replaceChildren();
+    var fields = [
+      ["trace_id", trace.trace_id || "-"],
+      ["时间", trace.time || formatTs(trace.ts) || "-"],
+      ["模式", modeLabel(trace.mode)],
+      ["群", trace.group_id || "-"],
+      ["动作", actionLabel(trace.action)],
+      ["分数", formatScore(trace.score)],
+      ["原因", trace.reason || "-"],
+      ["正文 hash", trace.content_hash || "-"],
+      ["正文长度", trace.content_len == null ? "-" : String(trace.content_len)],
+      ["发送结果", trace.send_ok === true ? "成功" : trace.send_ok === false ? "失败" : "-"]
+    ];
+    for (var index = 0; index < fields.length; index += 1) {
+      meta.appendChild(node("dt", null, fields[index][0]));
+      meta.appendChild(node("dd", null, fields[index][1]));
+    }
+    var events = Array.isArray(trace.events) ? trace.events : [];
+    var timeline = $("timeline");
+    timeline.replaceChildren();
+    for (var eventIndex = 0; eventIndex < events.length; eventIndex += 1) {
+      timeline.appendChild(renderEvent(events[eventIndex]));
+    }
+    if (!events.length) {
+      timeline.appendChild(node("li", "muted", "该 trace 没有事件记录。"));
+    }
+    setStatus("detail-status", "事件 " + events.length + " 条", false);
+  }
+
+  async function openDetail(traceId) {
+    $("detail-panel").hidden = false;
+    $("detail-meta").replaceChildren();
+    $("timeline").replaceChildren();
+    if (!traceId) {
+      setStatus("detail-status", "该记录缺少 trace_id，无法查看详情。", true);
+      return;
+    }
+    setStatus("detail-status", "加载中…", false);
+    try {
+      var data = await getJson("webui/trace", { trace_id: traceId });
+      if (!data || data.ok === false) {
+        throw new Error((data && data.error) || "详情接口返回失败");
+      }
+      renderDetail(data);
+      $("detail-panel").scrollIntoView({ behavior: "smooth", block: "start" });
+    } catch (error) {
+      setStatus("detail-status", "详情加载失败：" + errorText(error), true);
+    }
+  }
+
+  async function exportTraces() {
+    var daysSelect = $("export-days");
+    var days = daysSelect ? daysSelect.value || "3" : "3";
+    var button = $("export");
+    button.disabled = true;
+    setStatus("export-status", "正在生成导出…", false);
+    try {
+      var data = await getJson("webui/export", { days: days });
+      if (!data || data.ok === false) {
+        throw new Error((data && data.error) || "导出接口返回失败");
+      }
+      var blob = new Blob([JSON.stringify(data, null, 2)], {
+        type: "application/json;charset=utf-8"
+      });
+      var url = URL.createObjectURL(blob);
+      var link = document.createElement("a");
+      link.href = url;
+      link.download = "attention-gate-traces-" + fileStamp() + ".json";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(function () {
+        URL.revokeObjectURL(url);
+      }, 2000);
+      var count =
+        data.count == null
+          ? Array.isArray(data.traces)
+            ? data.traces.length
+            : 0
+          : data.count;
+      setStatus(
+        "export-status",
+        "已导出 " + count + " 条（已脱敏，不含正文原文，最多 500 条）",
+        false
+      );
+    } catch (error) {
+      setStatus("export-status", "导出失败：" + errorText(error), true);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function refreshAll() {
+    var button = $("refresh");
+    if (button) {
+      button.disabled = true;
+    }
+    setStatus("overview-status", "", false);
+    try {
+      await Promise.all([loadStatus(), loadStats(), loadTraces()]);
+    } finally {
+      if (button) {
+        button.disabled = false;
+      }
+    }
+  }
+
+  function bindEvents() {
+    $("refresh").addEventListener("click", refreshAll);
+    $("window").addEventListener("change", function () {
+      state.window = $("window").value || "24h";
+      loadStats();
+    });
+    $("action-filter").addEventListener("change", loadTraces);
+    $("limit").addEventListener("change", loadTraces);
+    $("export").addEventListener("click", exportTraces);
+    $("close-detail").addEventListener("click", function () {
+      $("detail-panel").hidden = true;
+    });
+  }
+
+  async function start() {
+    bindEvents();
+    var readyOk = false;
+    try {
+      if (typeof api.ready === "function") {
+        readyOk = await Promise.race([
+          Promise.resolve(api.ready()).then(function () {
+            return true;
+          }),
+          new Promise(function (resolve) {
+            setTimeout(function () {
+              resolve(false);
+            }, 8000);
+          })
+        ]);
+      }
+    } catch (error) {
+      readyOk = false;
+    }
+    if (!readyOk) {
+      setBanner(
+        "等待 AstrBot 页面上下文超时：接口调用可能失败，请刷新页面或从插件管理页重新打开。",
+        true
+      );
+    }
+    await refreshAll();
+  }
+
+  if (!api) {
+    showBridgeMissing();
+    return;
+  }
+  start();
+})();
+</script>
+</body>
+</html>

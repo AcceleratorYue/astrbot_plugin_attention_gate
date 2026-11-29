@@ -51,6 +51,7 @@ try:  # 包内加载
         make_result,
     )
     from .observability import TraceStore
+    from .observability.web_api import register_web_apis
     from .send_gate import (
         ACTION_DROP,
         PRECHECK_SNAPSHOT_EXTRA,
@@ -58,6 +59,7 @@ try:  # 包内加载
         evaluate_precheck,
     )
     from .send_gate.onnx_rhythm import OnnxRhythm
+    from .vision import VisionObserver
 except ImportError:  # 兼容测试直接 import main 的场景
     from decision import (  # type: ignore[no-redef]
         ACTION_REPLY,
@@ -72,6 +74,7 @@ except ImportError:  # 兼容测试直接 import main 的场景
         make_result,
     )
     from observability import TraceStore  # type: ignore[no-redef]
+    from observability.web_api import register_web_apis  # type: ignore[no-redef]
     from send_gate import (  # type: ignore[no-redef]
         ACTION_DROP,
         PRECHECK_SNAPSHOT_EXTRA,
@@ -79,12 +82,13 @@ except ImportError:  # 兼容测试直接 import main 的场景
         evaluate_precheck,
     )
     from send_gate.onnx_rhythm import OnnxRhythm  # type: ignore[no-redef]
+    from vision import VisionObserver  # type: ignore[no-redef]
 
 # 兼容 v0.9.x 调用方与测试：旧策略仍是默认的 legacy 入口。
 decide_answers = decide_legacy
 
 PLUGIN_NAME = "astrbot_plugin_attention_gate"
-VERSION = "0.9.4"
+VERSION = "0.10.0"
 LOG = f"[{PLUGIN_NAME}]"
 
 DEFAULT_JEV_URL = "https://api.typesafe.ai/v1"
@@ -491,6 +495,11 @@ class AttentionGatePlugin(Star):
             candidate_dropped=self._restore_active_candidate_cooldown,
             mode_getter=self._gate_mode,
         )
+        self._vision = VisionObserver(
+            config_getter=self._cfg,
+            provider_resolver=self._vision_provider,
+            logger=logger,
+        )
         self._msg_embedding_cache: OrderedDict[str, list[float]] = OrderedDict()
         self._profile_embedding_cache: dict[str, tuple[str, list[list[float]]]] = {}
         logger.info(
@@ -509,6 +518,18 @@ class AttentionGatePlugin(Star):
         # 先确保数据目录存在，trace 存储需要写入 SQLite。
         self._data_dir_path()
         self._traces()
+        try:
+            self._web_api_routes = register_web_apis(
+                self.context,
+                plugin_name=PLUGIN_NAME,
+                version=VERSION,
+                store_getter=self._traces,
+                mode_getter=self._gate_mode,
+                config_getter=self._cfg,
+                stats_getter=lambda: self._send_gate.stats(),
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("%s 注册 WebUI API 失败: %s", LOG, exc)
         starter = getattr(self._send_gate, "start_onnx_warmup", None)
         if callable(starter):
             task = starter()
@@ -596,6 +617,23 @@ class AttentionGatePlugin(Star):
     def _decision_policy(self) -> str:
         raw = str(self._cfg("decision_policy", "balanced") or "balanced").strip()
         return raw.lower() if raw.lower() in {"balanced", "legacy"} else "balanced"
+
+    def _vision_provider(self, provider_id: str) -> Any:
+        """为视觉观察解析 AstrBot Provider；失败返回 None。"""
+
+        try:
+            if provider_id:
+                return self.context.get_provider_by_id(str(provider_id))
+            getter = getattr(self.context, "get_using_provider", None)
+            if getter is None:
+                return None
+            try:
+                return getter()
+            except TypeError:
+                return getter(None)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("%s 解析视觉 Provider 失败: %s", LOG, exc)
+            return None
 
     def _trace_gate_mode_migration(self) -> None:
         if getattr(self, "_gate_mode_migration_logged", False):
@@ -860,10 +898,14 @@ class AttentionGatePlugin(Star):
         if not text:
             text = "[非文本消息]"
         reply_to = ""
+        image_urls: list[str] = []
         for comp in event.get_messages() or []:
             if isinstance(comp, Reply):
                 reply_to = str(getattr(comp, "id", "") or "")
-                break
+            elif isinstance(comp, Image):
+                source = getattr(comp, "url", None) or getattr(comp, "file", None)
+                if source:
+                    image_urls.append(str(source))
         return {
             "ts": time.time(),
             "time": _now_text(),
@@ -874,6 +916,7 @@ class AttentionGatePlugin(Star):
             "sender_name": sender_name,
             "content": text,
             "reply_to": reply_to,
+            "image_urls": image_urls,
             "is_self": sender_id == str(event.get_self_id() or ""),
             "is_bot": False,
         }
@@ -1472,7 +1515,29 @@ class AttentionGatePlugin(Star):
         questions = self._questions(self_id, group_id)
         if not questions:
             return False, "no_questions", {}
+        image_observations: list[dict[str, Any]] = []
+        image_urls = [
+            str(item)
+            for item in (target.get("image_urls") or [])
+            if str(item).strip()
+        ]
+        vision = getattr(self, "_vision", None)
+        if image_urls and vision is not None and vision.enabled:
+            budget = max(0.5, float(timeout) * 0.4) if timeout else None
+            try:
+                image_observations = await vision.observe(
+                    image_urls,
+                    text=str(target.get("content") or ""),
+                    source="target",
+                    timeout=budget,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("%s 图片视觉观察失败: %s", LOG, exc)
+                image_observations = []
         state_view = self._build_state(event, group_id, state, target)
+        if image_observations:
+            state_view["image_observations"] = image_observations
+            state_view = self._fit_jev_state(state_view)
         try:
             response = await self._call_jev(
                 state_view,
@@ -1539,6 +1604,7 @@ class AttentionGatePlugin(Star):
                 "idle": state_view.get("idle_state", {}),
                 "answers": answers,
                 "signals": signals,
+                "image_observations": image_observations,
                 "decision": decision.to_dict(),
             },
         )
@@ -2025,6 +2091,23 @@ class AttentionGatePlugin(Star):
         ledger["provider_id"] = provider_id
         ledger["action"] = "dispatch"
         ledger["cooldown_until"] = state["cooldown_until"]
+        try:
+            event.set_extra(
+                PRECHECK_SNAPSHOT_EXTRA,
+                {
+                    "trace_id": trace_id,
+                    "target_message_id": str(target.get("message_id") or ""),
+                    "quote_target_id": str(target.get("message_id") or ""),
+                    "root_text": str(target.get("content") or "")[:500],
+                    "root_kind": "proactive",
+                    "released_at": time.time(),
+                    "group_id": group_id,
+                    "umo": str(getattr(event, "unified_msg_origin", "") or ""),
+                    "candidate": False,
+                },
+            )
+        except Exception:
+            pass
         store = self._traces()
         if store is not None and trace_id:
             store.update_trace(trace_id, released_at=time.time())
@@ -2324,6 +2407,11 @@ class AttentionGatePlugin(Star):
             self._restore_active_candidate_cooldown(event)
             return False
         budget = _as_float(event.get_extra("send_gate_decision_budget"), 0.0)
+        trace_id = str(
+            payload.get("trace_id")
+            or event.get_extra("attention_trace_id")
+            or ""
+        )
         try:
             act, reason, detail = await self._judge(
                 event,
@@ -2338,6 +2426,7 @@ class AttentionGatePlugin(Star):
         except Exception:  # noqa: BLE001
             self._restore_active_candidate_cooldown(event)
             return False
+        decision_info = detail.get("decision") or {}
         ledger = {
             "ts": time.time(),
             "time": _now_text(),
@@ -2350,12 +2439,28 @@ class AttentionGatePlugin(Star):
             "act": act,
             "dry_run": False,
             "prefilter": prefilter_reason,
+            "policy": self._decision_policy(),
+            "decision": decision_info,
+            "signals": detail.get("signals", {}),
             "judge": detail,
             "deferred": True,
+            "trace_id": trace_id,
         }
         if not act:
             self._restore_active_candidate_cooldown(event)
             ledger["action"] = "candidate_reject"
+            store = self._traces()
+            if store is not None and trace_id:
+                store.update_trace(
+                    trace_id,
+                    action=str(decision_info.get("action") or ACTION_SILENCE),
+                    score=decision_info.get("score"),
+                )
+            self._trace_event(
+                trace_id,
+                "decision",
+                {"action": "silence", "reason": reason, "deferred": True},
+            )
             self._ledger(ledger)
             return False
         try:
@@ -2378,6 +2483,23 @@ class AttentionGatePlugin(Star):
         ledger["provider_id"] = provider_id
         ledger["action"] = "candidate_dispatch"
         ledger["cooldown_until"] = state.get("cooldown_until")
+        store = self._traces()
+        if store is not None and trace_id:
+            store.update_trace(
+                trace_id,
+                action=str(decision_info.get("action") or ACTION_REPLY),
+                score=decision_info.get("score"),
+                released_at=time.time(),
+            )
+        self._trace_event(
+            trace_id,
+            "release",
+            {
+                "provider_id": provider_id,
+                "reason": reason,
+                "deferred": True,
+            },
+        )
         self._ledger(ledger)
         return True
 

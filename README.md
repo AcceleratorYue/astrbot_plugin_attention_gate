@@ -2,16 +2,23 @@
 
 项目仓库：<https://github.com/AcceleratorYue/astrbot_plugin_attention_gate>
 
-AstrBot 的消息发送门控插件。它把“要不要主动接话”和“什么时候真正发送”拆成两层，并在发送前完成等待、合并与复核。
+AstrBot 的消息发送门控插件（v0.10.0）。它把“要不要主动接话”“什么时候真正发送”“发送前是否仍然成立”拆成三层，并可选记录完整判定链路。
 
 ```text
-主动决策层：
+主动判定层（v0.10 语义策略）：
   要不要主动接话？接哪条？引用谁？
+  未说完时返回 wait，等后续消息再判断，不永久静默
 
 发送门控层：
   用户这一轮说完没有？
   同一用户的补充消息怎么合并？
-  窗口内话题变了还要不要按原目标回复？
+  主动回复窗口内话题变了还要不要按原目标回复？
+
+发送前复核层（v0.10）：
+  目标被撤回、他人已经答过、话题已经结束、同一目标重复？
+
+可观测层（v0.10，可选）：
+  SQLite trace + 只读 WebUI；目标图片视觉摘要（可选）
 ```
 
 插件不生成回复正文，不直接发送消息，也不创建第二份 LLM 请求。人格、上下文、工具、长期记忆、静默规则等仍由 AstrBot 主线和其它插件处理。
@@ -22,30 +29,36 @@ AstrBot 的消息发送门控插件。它把“要不要主动接话”和“什
 
 ```text
 群消息 / 私聊消息
-→ 主动决策层判断是否值得主动回复
-→ 已决定回复后进入统一发送窗口
+→ 主动判定（balanced 语义策略，可选图片视觉摘要）
+→ 已决定回复后进入统一发送窗口（仅 enforce）
 → ONNX 判断句尾节奏（可选）
 → Jev 判断这一轮是否说完（可选）
 → 合并同一用户补充消息和图片
 → 主动回复窗口内出现新消息时 revalidate
 → 释放原请求，交给 AstrBot 主模型管线
+→ 发送前复核（撤回 / 已答 / 结束 / 重复）
+→ 发送；判定与复核链路写入 decisions JSONL 与 trace.db，可在只读 WebUI 查看
 ```
 
-### 主动决策层
+### 主动判定层
 
-- **Jev 主判断**：输出是否点名、是否在跟别人说话、是否有接话钩子、是否答题求助、时机、风险、回复价值等。
+- **Jev 主判断**：输出是否点名、是否在跟别人说话、是否有接话钩子、是否答题求助、是否说完、时机、风险、回复价值等。
+- **balanced 语义策略（默认）**：只有风险过高和明确终止语是硬门；方向、钩子、时机、兴趣、已答、别人在聊、重复、话题结束都降级为软否决或分值，不再单独一票否决。
+- **未说完返回 `wait`**：`is_complete_turn` 低时先等待，等同一用户后续消息再判断，不是永久静默。
+- **提问救援**：未解决且回复价值达到 `question_reply_value_threshold`（默认 1.35），并有人格/群话题/冲动/点名至少一项时允许回复；不再因为 `is_answer_seeking` 一票否决而漏掉。
+- **本地语义信号**：从最近消息推断 `already_answered`、`conversation_closed`、`others_talking`、`repetition`、`new_value_hint`，不调用额外模型。
 - **人格兴趣层（全局）**：所有群共享，按需配置。
 - **群聊话题层（独立）**：每个群一个方案，不串群。
 - **突发回复欲望层**：不要求兴趣匹配，但要求高冲动、低风险、时机合适。
-- **方向/接话硬门**：指向别人、答题求助、未说完、风险过高等直接拦下。
-- **无随机概率**：按阈值和规则决定 act / pass。
+- **legacy 策略**：完整保留 v0.9.4 的硬门行为，用于回滚。
+- **无随机概率**：按阈值和规则决定 act / wait / silence。
 - **Jev 不可用直接 pass**：不降级到其他模型。
 
 默认不内置任何人格、兴趣词、示例群号或群话题。未配置时只使用通用人格判断，不会伪造兴趣匹配。
 
 ### 统一发送门控
 
-- **普通聊天、私聊、主动回复、poke 进入真实窗口。**
+- **普通聊天、私聊、主动回复、poke 进入真实窗口（enforce）。**
 - **群聊普通跟进由消息事件缓冲合并**，不要求它自己产生 LLM 请求。
 - **同一用户连发合并**：follower 被 stop，root 合并文本和图片。
 - **只释放原请求**：不创建新的 `request_llm`，不重复调用主模型。
@@ -57,15 +70,39 @@ AstrBot 的消息发送门控插件。它把“要不要主动接话”和“什
 - **冷却回滚**：候选被拒绝、超时、取消、重复拦截或提交失败时，恢复到进入候选前的冷却值。
 - **重复保护**：原请求释放后立即关闭 lane；同一发送者的主动候选不会在窗口内二次发送。
 
+### 发送前复核（v0.10）
+
+- **新增 `on_decorating_result(priority=90000)` hook**：在引用类插件处理之后、真正发送之前复核；对本插件释放/派发的回复生效。
+- **目标被撤回**：默认去掉 Reply 引用后继续发送，允许对“撤回”这件事做反应；不是一律取消。
+- **他人已经答过**：补充、附和、纠错、情绪反应可以发送；只有回复正文与他人答案高度重合或极短重复才丢弃。
+- **话题明确结束**：默认丢弃。
+- **生成期间出现新消息**：记录 revalidate 事件，第一版不额外阻塞。
+- **同一主动目标已发送过**：丢弃，防重复。
+- **全部结果写 trace**：记录 `precheck` 事件，被拦截时记录 `cancel` 事件。
+
+### 追踪与 WebUI（v0.10，可选）
+
+- **SQLite trace**：`<插件数据目录>/trace.db`，WAL 模式；`traces` + `events` 两张表；后台线程批量写入，不阻塞事件循环；启动时按保留天数清理。
+- **默认不存聊天正文**：只存 `content_hash` / `content_len`；打开 `trace_store_content` 才存截断正文；图片 URL 去掉 query。
+- **只读 WebUI**：插件页面 `views/attention-gate/index.html` 通过 AstrBot 官方 bridge SDK 调用本插件注册的只读接口，提供概览、统计、最近判定、trace 时间线和脱敏 JSON 导出。
+- **不引入独立 Web 服务**：页面与接口都由 AstrBot 本身提供，不使用外部 CDN。
+
+### 图片视觉（v0.10，可选）
+
+- **默认关闭**。开启后，带图消息在 Jev 判定前调用 AstrBot 已注册的多模态 Provider，生成有界摘要并注入 Jev state 的 `image_observations`。
+- **只影响判定**：原 `ProviderRequest.image_urls` 不变，图片仍交给主模型。
+- **失败安静降级**：超时/异常按 neutral（或 skip）处理，不产生硬否决、不拖垮判定窗口，也不写 trace。
+- **未开启或 Provider 不可用时**，行为与 v0.9.4 一致。
+
 ### 其它
 
-- **强制引用目标消息**：主动回复通过 `attention_quote_target` 引用候选消息。
+- **强制引用目标消息**：主动回复通过 `attention_quote_target` 引用候选消息；发送前复核可能按撤回策略去掉该引用。
 - **回复密度限制**：默认 15 分钟最多 2 次主动回复。
 - **回复后疲劳**：刚主动回复后提高接话阈值。
 - **最小用户注意力**：同一用户近期反复触发时提高门槛。
 - **未回复消息缓存**：让 Jev 看到近期没有被接上的内容。
 - **模板列表配置**：兴趣、群话题、Jev 问题都可在面板逐条维护。
-- **诊断日志**：记录发送窗口交接与模型返回状态，便于定位无响应。
+- **诊断日志**：记录发送窗口交接、模型返回状态、判定理由与 trace_id，便于定位无响应。
 
 ---
 
@@ -81,7 +118,7 @@ AstrBot/data/plugins/astrbot_plugin_attention_gate
 
 3. 在插件配置中填写 Jev 服务地址、模型和 API Key（如服务商要求）。
 
-4. 可选：启用发送门控的 ONNX 句尾节奏。模型缺失时插件会自动从 ModelScope 下载；也可以手动放置模型，详见下文。
+4. 可选：启用图片视觉（需要 AstrBot 中已注册多模态 Provider）、启用 SQLite trace / 只读 WebUI、启用发送门控的 ONNX 句尾节奏。ONNX 模型缺失时插件会自动从 ModelScope 下载；也可以手动放置模型，详见下文。
 
 ### 运行环境
 
@@ -90,43 +127,46 @@ AstrBot >=4.29,<5
 平台适配器：aiocqhttp（OneBot v11）
 ```
 
-插件使用 AstrBot 的 `on_waiting_llm_request`、`on_llm_request`、`on_decorating_result` 等生命周期钩子；需要 AstrBot 4.29 及以上版本。
+插件使用 AstrBot 的 `on_waiting_llm_request`、`on_llm_request`、`on_decorating_result`、`on_llm_response`、`after_message_sent` 等生命周期钩子；需要 AstrBot 4.29 及以上版本。
+
+WebUI 页面依赖 AstrBot 的插件页面 bridge 与 Web API 注册能力。运行环境不支持时页面/接口不可用，插件本体仍正常工作（不影响判定与发送门控）。
 
 ### 外部依赖
 
 - **Jev 服务**：默认地址 `https://api.typesafe.ai/v1`，默认模型 `jev-latest`。也可以填写自托管服务、兼容中转服务或其它 Jev 部署；地址可填根地址、`/v1/systemone` 或 `/v1/decision`。
 - **ONNX（可选）**：`onnxruntime`、`transformers`、`numpy`，由 `requirements.txt` 自动安装。
+- **视觉模型（可选）**：复用 AstrBot 已注册的多模态 Provider，不新增 Python 依赖。
+- **trace（可选）**：使用 Python 标准库 `sqlite3`，不新增依赖。
 - **模型（可选）**：句尾节奏模型不随插件打包，首次启用时自动下载到插件数据目录；来源见“ONNX 模型”一节。
 
 ### 最小可用配置
 
 ```json
 {
-  "enable": true,
+  "gate_mode": "shadow",
   "enabled_groups": [],
   "jev_provider_url": "https://api.typesafe.ai/v1",
   "model": "jev-latest",
   "api_key": "你的 Jev API Key",
-  "reply_value_threshold": 1.65,
-  "dry_run": false
+  "reply_value_threshold": 1.65
 }
 ```
 
-`enabled_groups` 为空表示所有群生效。主动判断默认是 `dry_run: true`，确认日志符合预期后再关闭。
+`enabled_groups` 为空表示所有群生效。`gate_mode` 未填写时默认为 `auto`：全新默认配置（`enable=true`、`dry_run=true`）会推导为 `shadow`，只判定、记录，不真正发送。确认判定日志符合预期后，再把 `gate_mode` 改为 `enforce`；若要使用统一发送窗口，同时开启 `send_gate_enable`。
 
 ---
 
-## 三、发送门控配置
+## 三、配置
 
-推荐运行配置：
+推荐的真实运行配置（enforce）：
 
 ```json
 {
+  "gate_mode": "enforce",
+  "decision_policy": "balanced",
   "send_gate_enable": true,
-  "send_gate_enforce": true,
   "send_gate_enforce_groups": [],
   "send_gate_enforce_private": true,
-  "send_gate_dry_run": false,
 
   "send_gate_min_wait_seconds": 5,
   "send_gate_max_wait_seconds": 20,
@@ -138,24 +178,45 @@ AstrBot >=4.29,<5
   "send_gate_jev_enable": true,
   "send_gate_jev_complete_threshold": 0.65,
   "send_gate_revalidate_proactive": true,
-  "send_gate_revalidate_failure_policy": "keep_with_guard"
+  "send_gate_revalidate_failure_policy": "keep_with_guard",
+
+  "precheck_enable": true,
+  "vision_enable": false,
+  "trace_enable": true,
+  "trace_retention_days": 3,
+  "trace_store_content": false
 }
 ```
 
-### 字段含义
+### 运行模式与判定策略
 
 | 字段 | 含义 |
 |---|---|
-| `send_gate_enable` | 启用发送门控 |
-| `send_gate_enforce` | 开启真实窗口；关闭时只观察 |
-| `send_gate_enforce_groups` | 真实窗口生效群，空=全部 |
-| `send_gate_enforce_private` | 真实窗口处理私聊 |
-| `send_gate_dry_run` | 只观察，不 stop、不延迟、不改写请求；优先于 enforce |
+| `gate_mode` | 统一运行模式：`auto` / `off` / `shadow` / `enforce`，默认 `auto`。`auto` 仅在按旧字段迁移时使用；显式填写后以填写值为准 |
+| `decision_policy` | 主动判定策略：`balanced`（默认，软否决+分值）/ `legacy`（v0.9.4 硬门，回滚用） |
+| `decision_explicit_stop_hard` | 明确终止语（如“别说了/不用回了/到此为止/闭嘴/不聊了”）直接静默，默认 `true`；关闭后降级为软否决 |
+| `question_reply_value_threshold` | balanced 下未解决问题可回复的最低回复价值，默认 `1.35` |
+| `reply_value_threshold` | 常规回复价值阈值，默认 `1.65`；`question_reply_value_threshold` 专用于问题救援 |
+| `enable` | 旧总开关：`false` 时主动判定层不运行；`gate_mode=auto` 时同时映射为 `off`。新配置建议统一用 `gate_mode` |
+| `dry_run` | 旧字段，仅 `gate_mode=auto` 迁移时读取：`true` 迁移为 `shadow` |
+| `send_gate_dry_run` | 旧字段，仅 `gate_mode=auto` 迁移时读取：发送门控开启且该值为 `true` 时迁移为 `shadow` |
+| `send_gate_enforce` | 旧字段，v0.10 不再作为开关（由 `gate_mode` 取代），保留以兼容旧配置 |
+
+### 发送窗口
+
+| 字段 | 含义 |
+|---|---|
+| `send_gate_enable` | 启用统一消息发送门控（默认 `false`）。`gate_mode` 决定它真实执行（enforce）、只观察（shadow）还是关闭（off） |
+| `send_gate_enforce_groups` | enforce 生效群，空=全部 |
+| `send_gate_enforce_private` | enforce 处理私聊 |
+| `send_gate_enabled_groups` | shadow 观察范围群，空=全部 |
+| `send_gate_observe_private` | shadow 观察私聊请求，默认 `true` |
 | `send_gate_min_wait_seconds` | 最后一条消息后的最短安静时间 |
 | `send_gate_max_wait_seconds` | 从 root 到达开始的等待上限；主动决策宽限另计 |
 | `send_gate_max_window_seconds` | lane 合并/等待的硬上限；主动决策宽限另计 |
 | `send_gate_late_decision_grace_seconds` | 等待结束后主动决策额外获得的时间；root 晚于窗口时也至少获得该宽限 |
 | `send_gate_candidate_pending_timeout_seconds` | 候选预占冷却后，请求长时间未进入 LLM hook 时的恢复超时 |
+| `send_gate_cleanup_seconds` | 无活动 lane / recent 缓冲的清理阈值 |
 | `send_gate_onnx_enable` | 启用 ONNX 句尾节奏 |
 | `send_gate_onnx_model_type` | `small` 或 `normal` |
 | `send_gate_onnx_model_path` | 自定义模型目录；留空使用插件数据目录 |
@@ -167,6 +228,39 @@ AstrBot >=4.29,<5
 | `send_gate_jev_complete_threshold` | Jev 完整阈值 |
 | `send_gate_revalidate_proactive` | 主动回复出现补充消息时重新验证 |
 | `send_gate_revalidate_failure_policy` | revalidate 失败策略：`keep` / `drop` / `keep_with_guard` / `retry_once_then_drop` |
+| `send_gate_log_content` | 发送门控日志记录消息前 80 字（仅调试，默认关闭） |
+
+### 发送前复核
+
+| 字段 | 含义 |
+|---|---|
+| `precheck_enable` | 启用发送前二次检查，默认 `true` |
+| `precheck_recall_policy` | 目标被撤回时：`reaction_allowed`（默认，去掉引用后继续发送）/ `drop` / `keep`（不推荐） |
+| `precheck_answered_policy` | 他人已答时：`allow_if_value`（默认，补充/附和/纠错可发）/ `drop` |
+| `precheck_closed_policy` | 话题明确结束时：`drop`（默认）/ `keep` |
+| `precheck_new_message_policy` | 生成期间出现新消息时：`revalidate`（默认，记录事件）/ `keep` |
+| `precheck_duplicate_threshold` | 与他人答案的字符二元组相似度达到该值时视为重复，默认 `0.62` |
+
+### 图片视觉（默认关闭）
+
+| 字段 | 含义 |
+|---|---|
+| `vision_enable` | 让目标消息图片参与主动判定，默认 `false` |
+| `vision_provider_id` | 视觉模型 Provider ID；留空回退到当前会话主模型（仅当它支持图片） |
+| `vision_timeout_seconds` | 单次视觉调用超时（秒），默认 `8` |
+| `vision_max_images` | 每条消息最多观察图片数，默认 `2` |
+| `vision_cache_seconds` | 摘要缓存秒数，默认 `300`；`0` 关闭缓存 |
+| `vision_fail_policy` | `neutral`（默认，失败仅降级）/ `skip`（单图失败后跳过剩余图片） |
+| `vision_min_text_chars` | 文字少于该值时提示模型以图片为主要信息，默认 `8` |
+| `vision_max_summary_chars` | 注入 Jev 的摘要最大字符数，默认 `600` |
+
+### 追踪与 WebUI
+
+| 字段 | 含义 |
+|---|---|
+| `trace_enable` | 启用 SQLite trace，默认 `true`；关闭后只保留 JSONL 决策日志 |
+| `trace_retention_days` | trace 保留天数，默认 `3`；启动时自动清理过期数据 |
+| `trace_store_content` | 在 trace 中保存消息正文；默认 `false`，只存哈希与长度，开启后正文截断到 500 字 |
 
 ### Jev 超时
 
@@ -205,7 +299,7 @@ tokenizer/vocab.txt
 
 ---
 
-## 四、Jev 主动决策
+## 四、主动判定（balanced 与 legacy）
 
 插件用 Jev 的多个字段共同判断：
 
@@ -224,29 +318,77 @@ is_continuation
 is_impulse
 ```
 
-核心规则：
+### balanced（默认）
 
 ```text
-先看方向与硬门
-再看兴趣/话题
-再看时机与风险
-最后看回复价值
+硬安全门：is_risky 达到 risk_threshold
+          明确终止语（decision_explicit_stop_hard=true 时）
+软否决：  时机、指向别人、接话钩子低、兴趣低、
+          他人已答、别人在聊、话题结束、重复
+正向信号：点名、冲动、延续、新价值、未解决提问
 ```
 
-只有同时满足：
+- 硬门命中直接 `silence`，没有任何覆盖。
+- 软否决会降分；未被覆盖且严重度较高的软否决仍会静默，但点名、冲动、延续、新价值可以覆盖，覆盖记录在 `soft_vetoes[].overridden_by`。
+- `is_complete_turn` 低于阈值且没有点名/延续时返回 `wait`，等同一用户后续消息再判断。
+- 其余情况按“Jev `reply_value` + 少量正向加权 − 软否决惩罚”与 `reply_value_threshold` 比较；冲动和点名另有快捷通道，未被覆盖的方向、话题结束等强软否决仍会在快捷通道前生效。
+
+### 提问救援
+
+提问不再被 `is_answer_seeking` 一票否决。满足以下全部条件时可以回复：
 
 ```text
-所有硬门通过
-+ 价值达到阈值
-+ 风险可接受
-+ 时机合适
+问题未解决（already_answered < 0.5）
++ 回复价值 >= question_reply_value_threshold（默认 1.35）
++ 人格兴趣 / 群话题 / 冲动 / 点名至少一项成立
++ 没有被方向、话题结束等强软否决拦截
 ```
 
-才会进入主动回复。
+旧版被 `answer_seeking` 硬门误杀的问题，在 balanced 下有机会进入回复。
+
+### 本地语义信号
+
+不调用额外模型，直接根据缓冲区里“目标消息之后”的消息推断：
+
+| 信号 | 含义 |
+|---|---|
+| `explicit_stop` | 目标或最新消息在明确要求停止/别回 |
+| `already_answered` | 目标之后是否已有人答过（含直接回复、多个答案、Bot 已回） |
+| `conversation_closed` | 明确终止或自然收尾（如晚安、散了） |
+| `others_talking` | 两个群友互相在聊 |
+| `repetition` | 与 Bot 上一条回复或同一发送者历史高度重复 |
+| `new_value_hint` | 未解决提问、短回答、目标本身有上下文等新价值线索 |
+
+### 判定输出
+
+`DecisionResult` 统一输出以下字段，并写入 decisions JSONL 与 trace：
+
+```text
+action            reply / wait / silence
+score             计算后的分值
+confidence        置信度
+hard_vetoes       命中的硬门
+soft_vetoes       [{name, severity, overridden_by, detail}, ...]
+positive_signals  正向信号
+reason            可读的判定理由
+decision_policy   balanced / legacy
+threshold         本次使用的价值阈值
+details           原始 nouls、本地信号等
+```
+
+### 校准说明
+
+v0.10 用历史 `decisions_*.jsonl` 回放校准过阈值与权重。校准结论：如果人格、钩子、时机都作为普适加分，回复量会从约 7% 升到 20% 以上；因此这些信号只用于“问题救援”和“软否决覆盖”，不参与普适加分。
+
+### legacy（回滚）
+
+`decision_policy=legacy` 完整恢复 v0.9.4 的硬门行为：方向、答题求助、未说完、钩子、时机、兴趣、风险等硬门任一不通过即 pass。旧配置和回放仍可使用该策略，新部署建议 balanced。
 
 ---
 
 ## 五、发送窗口行为
+
+只有同时满足 `gate_mode=enforce` 与 `send_gate_enable=true` 时，发送窗口才真实等待、合并和停止请求。`shadow` 不进入发送窗口：发送门控部分只写观察日志（`would_root` / `would_merge` / `would_release` 等），主动判定部分照常判定并写入 decisions/trace（以 `would_action` 标记）；都不等待、不 stop、不改写请求。`off` 不参与。
 
 ### root / follower
 
@@ -339,7 +481,163 @@ retry_once_then_drop：裁剪 state 重试一次，仍失败再 drop
 
 ---
 
-## 六、日志与诊断
+## 六、发送前复核（precheck）
+
+发送前复核在引用类插件之后、真正发送之前执行，用于处理“模型已经生成完，但此刻条件又变了”的情况。
+
+**生效范围**：发送前复核对本插件释放/派发的回复生效——经真实发送窗口释放的请求（快照由 send_gate 写入），以及不经过发送窗口、由插件直接派发的主动回复（派发路径写入快照）。完全绕过本插件的普通聊天请求没有快照，不触发 precheck。
+
+### 各场景行为
+
+| 场景 | 默认行为 | 说明 |
+|---|---|---|
+| 目标消息被撤回 | 去掉引用后继续发送 | `precheck_recall_policy=reaction_allowed`；有 Reply 引用时去掉引用，无引用则原样发送，允许对撤回做反应。去掉引用后若没有可发送内容则取消 |
+| 他人已经答过 | 允许发送 | `allow_if_value`；补充、附和、纠错、情绪反应都可以发 |
+| 他人答案与回复高度重合 | 丢弃 | 相似度 ≥ `precheck_duplicate_threshold`（默认 0.62），或 ≤12 字且相似度 ≥0.45 的极短重复 |
+| 话题明确结束 | 丢弃 | `precheck_closed_policy=drop`；`keep` 可保留 |
+| 生成期间出现新消息 | 记录 revalidate | 第一版只记录 `new_messages(n)` / `revalidate_recorded`，不额外阻塞，也不做 LLM 二次重判 |
+| 同一主动目标已发送过 | 丢弃 | 防重复；目标在成功发送后进入 `sent_targets` |
+
+### 撤回感知
+
+撤回通过 recall_cancel 兼容桥通知本插件：外部在撤回时调用 `drop_buffered_message(session_id, message_id)`，本插件记录该消息 ID，供发送前复核使用。没有收到撤回通知时，按普通消息处理。
+
+### trace
+
+每次复核都会写 `precheck` 事件（action、reasons、details、target_message_id）；被拦截时再写 `cancel` 事件。主动回复链路的 `trace_id` 会复用到复核与发送事件。
+
+### 未包含
+
+precheck 的 LLM 二次重判（对生成期间的新消息重新调用模型判断）尚未实现，`precheck_new_message_policy=revalidate` 目前只记录事件，接口为后续版本预留。
+
+---
+
+## 七、升级到 0.10 / 旧配置迁移
+
+### 版本变化
+
+- 新增 `gate_mode` 统一运行模式，旧 `dry_run` / `send_gate_dry_run` 不再是主要开关。
+- 默认判定策略改为 `decision_policy=balanced`；需要完全旧行为时设为 `legacy`。
+- 新增发送前复核（默认开启），撤回/已答不再一律取消或丢弃。
+- 新增 SQLite trace（默认开启，3 天保留、默认脱敏）和只读 WebUI。
+- 新增图片视觉（默认关闭）。
+- 版本号升到 `0.10.0`，`metadata.yaml` 同步。
+
+### 自动迁移规则
+
+`gate_mode` 为空、`auto` 或非法值时，按旧字段推导一次；`enable=true` 时会在首次群聊判断时把迁移结果写入 `decisions_*.jsonl`（`kind=config_migrated`）：
+
+| 旧配置 | 迁移结果 |
+|---|---|
+| `enable=false` | `off` |
+| `dry_run=true` | `shadow` |
+| `send_gate_enable=true` 且 `send_gate_dry_run=true` | `shadow` |
+| 其它情况 | `enforce` |
+
+显式填写 `off` / `shadow` / `enforce` 时以显式值为准，不再推导。
+
+### 字段变化
+
+- **`dry_run` / `send_gate_dry_run`**：旧字段，只在 `gate_mode=auto` 迁移时读取，新配置请不要再依赖它们。
+- **`send_gate_enforce`**：旧字段，v0.10 不再作为开关，由 `gate_mode` 取代。
+- **`send_gate_enable`**：仍决定是否启用统一发送窗口；`gate_mode` 决定它是真实执行还是只观察。
+- **`enable`**：仍是最外层开关；`false` 时主动判定层不运行。`gate_mode=auto` 时也会映射为 `off`。
+
+### 推荐升级步骤
+
+1. 备份当前插件配置与 `data/plugin_data/astrbot_plugin_attention_gate/`（尤其是 `decisions_*.jsonl`）。
+2. 首轮设置 `gate_mode=shadow`，观察 2–3 天：查看 `decisions_*.jsonl`、`trace.db` 和只读 WebUI 的判定分布，确认 balanced 的行为符合预期。
+3. 如果希望先对比旧行为，可在 shadow 期间用 `decision_policy=legacy`，确认无误后再切 `balanced`。
+4. 确认后再把 `gate_mode` 改为 `enforce`，需要统一发送窗口时同时开启 `send_gate_enable`；建议先在 `send_gate_enforce_groups` 中只填一个群灰度。
+5. 观察 precheck 的 `cancel` / `drop` 事件，确认撤回、已答、结束场景符合预期。
+
+### 回滚
+
+- 仓库保留 v0.9.4 tag，可直接回退旧版本。
+- `gate_mode=off` 可停用新增的判定/复核拦截行为（trace 存储与只读 WebUI 仍可访问，但不会产生新的判定记录）。
+- `decision_policy=legacy` 恢复 v0.9.4 的硬门判定。
+- 不想用发送前复核时设置 `precheck_enable=false`；不想用视觉时保持 `vision_enable=false`；不想写 trace 时设置 `trace_enable=false`。
+
+### 兼容与依赖
+
+- 不依赖 `astrbot_plugin_debounce`，也不与其共享模型或数据目录。
+- 同一群只保留一个回复闸门：不要同时启用会 stop 同一请求的其它发送门控插件。
+
+---
+
+## 八、追踪与 WebUI
+
+### trace.db
+
+位置：
+
+```text
+data/plugin_data/astrbot_plugin_attention_gate/trace.db
+```
+
+- SQLite，WAL 模式，读写互不阻塞；`traces` 表存判定主记录，`events` 表存阶段事件。
+- 写入只进后台队列，由单独线程批量提交，不阻塞事件循环；写失败只记 debug，不影响门控。
+- 读取使用短连接；trace 存储初始化失败时自动降级为空实现。
+- 启动时按 `trace_retention_days`（默认 3 天）清理过期记录。
+
+### 默认隐私策略
+
+- 默认不保存聊天正文：`content`、`text`、`prompt`、`completion_text` 统一转成 `content_hash`（sha256 前 16 位）与 `content_len`。
+- 打开 `trace_store_content=true` 后才保存正文，且截断到 500 字。
+- 图片 URL 去掉 query 参数后保存。
+- `trace_enable=false` 时不建立/写入 trace，只保留 `decisions_*.jsonl`。
+
+### 记录阶段
+
+trace 行的 `kind` 为 `decision`；事件阶段按链路实际发生的情况写入：
+
+```text
+decision   判定结果与理由
+shadow     shadow 模式下的 would_action
+release    直接派发路径中请求释放给主模型
+precheck   发送前复核结果
+cancel     复核拦截
+send       发送完成
+```
+
+不同链路只包含实际发生的阶段；没有 `trace_id` 的普通请求只写发送门控 JSONL，不写 trace.db。
+
+### 只读 WebUI
+
+页面：
+
+```text
+views/attention-gate/index.html
+```
+
+在 AstrBot 的插件页面中打开「关注门控 · 可观测性」（页面提示从「插件管理 → 关注门控」进入，具体入口以 AstrBot 版本为准）。页面通过 AstrBot 官方 bridge SDK 调用接口，提供：
+
+```text
+概览：运行模式、版本与 trace 状态、判定数、回复/静默、近 1 小时 trace 数、运行统计（lane 数等）
+统计：近 1 小时 / 24 小时 / 7 天
+最近判定：按动作筛选、选择数量、点击查看 trace 时间线
+导出：脱敏 JSON（最多 500 条，不含正文原文）
+```
+
+页面只读，不修改配置、不写 trace、不触发发送。没有独立 Web 服务，也不使用外部 CDN；样式与脚本内联，唯一外部脚本是 AstrBot 自己的 bridge SDK。
+
+### Web API 路由（只读）
+
+页面内使用相对路径；后端注册在插件名前缀下：
+
+| 路由 | 方法 | 参数 |
+|---|---|---|
+| `/{插件名}/webui/status` | GET | 无 |
+| `/{插件名}/webui/stats` | GET | `window=1h\|24h\|7d`（默认 24h） |
+| `/{插件名}/webui/traces` | GET | `limit`（默认 50，上限 200）、`group`、`action`、`since` |
+| `/{插件名}/webui/trace` | GET | `trace_id` |
+| `/{插件名}/webui/export` | GET | `days`（默认 3，上限 30） |
+
+接口均为 GET，返回 JSON；异常统一收敛为 `{"ok": false, "error": ...}`。WebUI 暂不含写操作、SSE/实时推送；导出只提供脱敏 JSON，不含其它格式。
+
+---
+
+## 九、日志与诊断
 
 主动决策日志：
 
@@ -353,60 +651,100 @@ data/plugin_data/astrbot_plugin_attention_gate/decisions_YYYYMMDD.jsonl
 data/plugin_data/astrbot_plugin_attention_gate/send_gate_dryrun_YYYYMMDD.jsonl
 ```
 
-关键字段：
+关键字段（示例为 shadow 模式下判定为“本会回复”）：
+
+`decisions_*.jsonl`（主动判定）：
 
 ```json
 {
-  "action": "root_enforce|group_buffered|merged_stop|late_root_recovered|real_release|active_decision_drop|candidate_unmanaged_stop|revalidate_drop",
-  "kind": "chat|chat_private|proactive|poke|followup",
-  "window_count": 2,
-  "merged_messages": 1,
-  "onnx_score": 0.98,
-  "jev_score": 0.99,
-  "dry_run": false,
-  "enforce": true
+  "mode": "shadow",
+  "policy": "balanced",
+  "action": "shadow",
+  "would_action": "reply",
+  "reason": "semantic:score(1.82>=1.65)",
+  "decision": {"action": "reply", "score": 1.82, "confidence": 0.71},
+  "signals": {"already_answered": 0.0, "others_talking": 0.35},
+  "trace_id": "9f0c…",
+  "content": "消息正文",
+  "dry_run": true
 }
 ```
+
+`send_gate_dryrun_*.jsonl`（发送门控）：
+
+```json
+{
+  "stage": "llm",
+  "action": "would_release",
+  "kind": "chat",
+  "window_count": 2,
+  "window_age_ms": 15320,
+  "would_wait_ms": 4800,
+  "prompt_chars": 812,
+  "image_count": 0,
+  "onnx_score": 0.98,
+  "jev_score": 0.99,
+  "dry_run": true,
+  "enforce": false
+}
+```
+
+- `decisions_*.jsonl` 记录群号、发送者、消息内容和判定结果，用于复盘主动回复；`gate_mode=auto` 的迁移事件也会写入（`kind=config_migrated`）。
+- `send_gate_dryrun_*.jsonl` 是发送门控的观察/执行日志；默认不记录消息正文，`send_gate_log_content` 打开时才记录前 80 字。
+- `trace.db` 是结构化判定链路，可在只读 WebUI 中查看，也可通过 `webui/export` 脱敏导出。
 
 运行日志中的诊断：
 
 ```text
+[astrbot_plugin_attention_gate] v0.10.0 已加载 | mode=... | policy=...
 send_gate handoff
 send_gate model response
+shadow would act: ...
 ```
 
-用于判断请求是否真正交给模型，以及模型是否返回空回复。
+用于判断请求是否真正交给模型、模型是否返回空回复，以及 shadow 模式下“本会回复”的判定。
 
-`decisions_*.jsonl` 会记录群号、发送者、消息内容和判断结果，用于复盘主动回复。请按部署环境的数据保留要求定期清理；发送门控日志默认不记录消息正文（`send_gate_log_content` 打开时才记录前 80 字）。
+请按部署环境的数据保留要求定期清理 `decisions_*.jsonl`、`send_gate_dryrun_*.jsonl` 和 `trace.db`；trace 默认 3 天自动清理，JSONL 不会自动删除。
 
 ---
 
-## 七、与其它插件
+## 十、与其它插件
 
 - **Context Aware**：可选共存；存在时自动注入场景，发送门控不接管其上下文。
 - **LivingMemory**：继续注入记忆；发送门控只合并 prompt/图片。
 - **quiet_hours**：静默硬门继续生效。
 - **suanle_bushuo**：`keep_silent` 仍可最终否决。
-- **smart_reply_tag**：普通引用继续工作；主动引用由本插件插入。
-- **其它发送门控插件**：本插件不读取其目录、状态或模型。不要同时启用会 stop 同一请求的发送门控插件。
+- **smart_reply_tag**：普通引用继续工作；主动引用由本插件插入；发送前复核可能按撤回策略去掉引用。
+- **recall_cancel**：兼容其撤回通知，通过 `drop_buffered_message` 标记被撤回消息，供发送前复核使用。
+- **astrbot_plugin_debounce**：不依赖、不读取其目录/状态/模型，也不与其共享数据目录。
+- **其它发送门控插件**：本插件不读取其目录、状态或模型。不要同时启用会 stop 同一请求的发送门控插件；同一群只保留一个回复闸门。
 
 ---
 
-## 八、已知限制
+## 十一、已知限制
 
-- Jev 请求失败/超时/限流时，主动决策直接 pass；
+- Jev 请求失败/超时/限流时，主动判定直接 pass；
 - Jev 完整性失败时按时间窗口释放，不永久阻塞普通聊天；
 - 主动候选决策失败时拦截并回滚冷却，不会无决策放行；
 - `send_gate_max_wait_seconds` 与 `max_window` 取更小值作为等待上限；主动候选决策宽限另计，最长可能多出 `send_gate_late_decision_grace_seconds`；
-- send_gate 真实窗口启用时，主动回复的 `active_reply_settle_seconds` 等待被跳过；
-- AstrBot follow-up capture 在 OnWaitingLLMRequest 之前消费的消息不会重新进入 gate；
+- `gate_mode=shadow` 不真正发送、不进入发送窗口（发送窗口不 stop、不 sleep、不改写 `ProviderRequest`）、不写 cooldown/dispatch，只产生 `would_action` 等判定记录；发送窗口的 `would_*` 观察需要同时开启 `send_gate_enable`。主动判定本身仍会按 `active_reply_settle_seconds` 聚合同一轮消息（与 v0.9.4 观察模式一致）；
+- 发送前复核只对本插件的回复链路生效：经真实发送窗口释放或主动回复直接派发的请求才有快照；完全绕过本插件的普通请求不触发 precheck；
+- precheck 的“生成期间出现新消息”第一版只记录 revalidate，不做 LLM 二次重判；
+- 撤回感知依赖 recall_cancel 兼容通知；没有收到通知时按正常消息处理；
+- 图片视觉只观察目标消息的图片；引用消息、最近消息等其它图片来源尚未接入，也不会替代主模型的图片输入；
+- 视觉只生成图片理解摘要，不做图片生成或编辑；
+- 视觉失败按中性处理，不产生硬否决；Provider 不可用或未开启时行为与 v0.9.4 一致；
+- WebUI 只读：不能修改配置、不能触发发送、没有 SSE/实时推送；导出为脱敏 JSON，最多 500 条；
+- `trace_enable=false` 时只保留 JSONL 日志，WebUI 无数据；
 - 只有 `agent_runner.runner_type=local` 会触发 waiting hook；第三方 agent runner 下发送窗口不生效，主动回复退回非延迟判断；
-- 图片只作为附件和合并内容，不做独立视觉理解；
-- 重启 AstrBot 后内存缓冲和窗口状态会清空。
+- AstrBot follow-up capture 在 OnWaitingLLMRequest 之前消费的消息不会重新进入 gate；
+- 图片仍作为附件和合并内容交给主模型；视觉摘要只注入 Jev state，不改变原始请求的图片；
+- 重启 AstrBot 后内存缓冲、窗口状态、视觉摘要缓存会清空；
+- 不依赖 `astrbot_plugin_debounce`，也不与其共享目录；同一群只保留一个回复闸门。
 
 ---
 
-## 九、开发测试
+## 十二、开发测试
 
 测试需要 AstrBot 运行环境中的 Python（依赖 `astrbot` 包）：
 
@@ -418,7 +756,10 @@ python -m unittest discover -s tests -v
 测试覆盖：
 
 ```text
-请求分类、配置契约、Jev state 裁剪、dry-run、root/follower 合并、
+语义判定 balanced / legacy、硬门与软否决、提问救援、本地语义信号、
+模式迁移、发送前复核、SQLite trace（脱敏/保留/队列/WAL）、
+只读 Web API 与导出脱敏、图片视觉（缓存/超时/失败策略/并发上限）、
+请求分类、配置契约、Jev state 裁剪、root/follower 合并、
 主动候选共享决策、晚到 root 恢复、late decision、
 取消/超时冷却回滚、revalidate、ONNX 模型来源与自动下载。
 ```
@@ -426,12 +767,12 @@ python -m unittest discover -s tests -v
 版本：
 
 ```text
-v0.9.4
+v0.10.0
 ```
 
 ---
 
-## 十、第三方与许可
+## 十三、第三方与许可
 
 - 插件代码：MIT License，见 [LICENSE](LICENSE)。
 - AstrBot 插件框架：<https://github.com/AstrBotDevs/AstrBot>

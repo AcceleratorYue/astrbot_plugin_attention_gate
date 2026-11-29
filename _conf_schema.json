@@ -620,13 +620,13 @@
     "description": "【发送门控】启用统一消息发送门控",
     "type": "bool",
     "default": false,
-    "hint": "开启后仍需选择 dry-run 或真实窗口"
+    "hint": "发送窗口总开关；真实拦截还需 gate_mode=enforce"
   },
   "send_gate_enforce": {
-    "description": "【发送门控】启用真实窗口发送",
+    "description": "【发送门控】启用真实窗口发送（旧字段）",
     "type": "bool",
     "default": false,
-    "hint": "开启前请确认没有其它发送门控插件同时停止请求；覆盖普通聊天/私聊/主动回复/poke/群消息跟进"
+    "hint": "已由 gate_mode 取代，仅 auto 迁移时兼容；新配置请用 gate_mode=enforce"
   },
   "send_gate_enforce_groups": {
     "description": "【发送门控】真实窗口生效群",
@@ -643,10 +643,10 @@
     "default": false
   },
   "send_gate_dry_run": {
-    "description": "【发送门控】发送门控 dry-run（仅观察）",
+    "description": "【发送门控】发送门控 dry-run（旧字段）",
     "type": "bool",
     "default": true,
-    "hint": "只记录 would_root/would_merge/would_release，不延迟、不停止、不改写请求"
+    "hint": "已由 gate_mode=shadow 取代；仅在 gate_mode=auto 迁移时读取，保留用于回滚"
   },
   "send_gate_min_wait_seconds": {
     "description": "【发送门控】真实窗口最短安静等待（秒）",
@@ -835,11 +835,59 @@
     "default": 0.62,
     "hint": "回复正文与他人答案的字符二元组相似度达到该值时视为重复"
   },
+  "vision_enable": {
+    "description": "【图片视觉】让图片参与主动判断",
+    "type": "bool",
+    "default": false,
+    "hint": "开启后带图消息在 Jev 判定前生成受控视觉摘要；默认关闭"
+  },
+  "vision_provider_id": {
+    "description": "【图片视觉】视觉模型 Provider ID",
+    "type": "string",
+    "default": "",
+    "hint": "留空时回退到当前会话主模型（仅当它支持图片）；填写 AstrBot 中已注册的多模态 Provider"
+  },
+  "vision_timeout_seconds": {
+    "description": "【图片视觉】单次视觉调用超时（秒）",
+    "type": "float",
+    "default": 8.0
+  },
+  "vision_max_images": {
+    "description": "【图片视觉】每条消息最多观察图片数",
+    "type": "int",
+    "default": 2
+  },
+  "vision_cache_seconds": {
+    "description": "【图片视觉】摘要缓存秒数",
+    "type": "int",
+    "default": 300,
+    "hint": "只缓存摘要，不缓存原图；0 表示关闭缓存"
+  },
+  "vision_fail_policy": {
+    "description": "【图片视觉】视觉失败策略",
+    "type": "string",
+    "options": [
+      "neutral",
+      "skip"
+    ],
+    "default": "neutral",
+    "hint": "视觉失败按中性处理，不产生硬否决；skip=单图失败后跳过剩余图片"
+  },
+  "vision_min_text_chars": {
+    "description": "【图片视觉】文字很短时视为图片为主",
+    "type": "int",
+    "default": 8
+  },
+  "vision_max_summary_chars": {
+    "description": "【图片视觉】摘要最大字符数",
+    "type": "int",
+    "default": 600
+  },
   "trace_enable": {
     "description": "【追踪】启用 SQLite 请求追踪",
     "type": "bool",
     "default": true,
-    "hint": "写入 trace.db，供日志/后续 WebUI 查看；关闭后只保留 JSONL 决策日志"
+    "hint": "写入 trace.db，供 WebUI 与诊断查看；关闭后只保留 JSONL 决策日志"
   },
   "trace_retention_days": {
     "description": "【追踪】trace 保留天数",

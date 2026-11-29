@@ -359,6 +359,101 @@ class ResultShapeTests(unittest.TestCase):
         self.assertIn("enforce", schema["gate_mode"]["options"])
 
 
+class _FakeVision:
+    enabled = True
+
+    def __init__(self) -> None:
+        self.calls: list[tuple] = []
+
+    async def observe(self, urls, *, text="", source="target", timeout=None):
+        self.calls.append((list(urls), text, source, timeout))
+        return [
+            {
+                "source": source,
+                "summary": "一张游戏截图",
+                "visible_text": "胜利",
+                "relevance": "high",
+                "confidence": 0.8,
+            }
+        ]
+
+
+class VisionIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    def _plugin(self):
+        plugin = object.__new__(AttentionGatePlugin)
+        plugin.config = FakeConfig({"vision_enable": True})
+        plugin._states = {}
+        plugin._data_dir = None
+        return plugin
+
+    def _event(self):
+        return SimpleNamespace(
+            get_self_id=lambda: "bot",
+            get_sender_id=lambda: "u1",
+            unified_msg_origin="aiocqhttp:GroupMessage:g",
+        )
+
+    async def test_judge_injects_image_observations(self) -> None:
+        plugin = self._plugin()
+        vision = _FakeVision()
+        plugin._vision = vision
+        captured = {}
+
+        async def fake_jev(state, questions, timeout=None):
+            captured["state"] = state
+            return {
+                "answers": {
+                    "is_risky": {"type": "noul", "noul": 0.1},
+                    "is_good_moment": {"type": "noul", "noul": 0.8},
+                    "is_persona_fit": {"type": "noul", "noul": 0.9},
+                    "reply_value": {"type": "score", "score": 1.8},
+                }
+            }
+
+        plugin._call_jev = fake_jev  # type: ignore[assignment]
+        state = plugin._state("g")
+        target = {
+            "message_id": "m1",
+            "sender_id": "u1",
+            "sender_name": "张三",
+            "content": "看这个",
+            "image_urls": ["https://example.com/a.jpg"],
+        }
+        state["buffer"].append(target)
+        state["unanswered"].append(target)
+        act, reason, detail = await plugin._judge(
+            self._event(), "g", state, target
+        )
+        self.assertTrue(act)
+        self.assertEqual(vision.calls[0][0], ["https://example.com/a.jpg"])
+        self.assertEqual(
+            captured["state"]["image_observations"][0]["summary"],
+            "一张游戏截图",
+        )
+        self.assertEqual(detail["image_observations"][0]["visible_text"], "胜利")
+
+    async def test_judge_without_vision_keeps_state_clean(self) -> None:
+        plugin = self._plugin()
+        captured = {}
+
+        async def fake_jev(state, questions, timeout=None):
+            captured["state"] = state
+            return {"answers": {}}
+
+        plugin._call_jev = fake_jev  # type: ignore[assignment]
+        state = plugin._state("g")
+        target = {
+            "message_id": "m1",
+            "sender_id": "u1",
+            "sender_name": "张三",
+            "content": "看这个",
+            "image_urls": ["https://example.com/a.jpg"],
+        }
+        state["buffer"].append(target)
+        await plugin._judge(self._event(), "g", state, target)
+        self.assertNotIn("image_observations", captured["state"])
+
+
 class SendGateModeTests(unittest.TestCase):
     def _observer(self, values: dict, mode: str):
         from send_gate import SendGateObserver
