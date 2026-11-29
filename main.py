@@ -38,11 +38,50 @@ from astrbot.api.provider import ProviderRequest
 from astrbot.api.star import Context, Star, StarTools
 
 try:  # 包内加载
-    from .send_gate import SendGateObserver
+    from .decision import (
+        ACTION_REPLY,
+        ACTION_SILENCE,
+        ACTION_WAIT,
+        DEFAULT_THRESHOLDS,
+        answer_like,
+        decide_legacy,
+        decide_semantic,
+        explicit_stop,
+        local_semantic_signals,
+        make_result,
+    )
+    from .observability import TraceStore
+    from .send_gate import (
+        ACTION_DROP,
+        PRECHECK_SNAPSHOT_EXTRA,
+        SendGateObserver,
+        evaluate_precheck,
+    )
     from .send_gate.onnx_rhythm import OnnxRhythm
 except ImportError:  # 兼容测试直接 import main 的场景
-    from send_gate import SendGateObserver
-    from send_gate.onnx_rhythm import OnnxRhythm
+    from decision import (  # type: ignore[no-redef]
+        ACTION_REPLY,
+        ACTION_SILENCE,
+        ACTION_WAIT,
+        DEFAULT_THRESHOLDS,
+        answer_like,
+        decide_legacy,
+        decide_semantic,
+        explicit_stop,
+        local_semantic_signals,
+        make_result,
+    )
+    from observability import TraceStore  # type: ignore[no-redef]
+    from send_gate import (  # type: ignore[no-redef]
+        ACTION_DROP,
+        PRECHECK_SNAPSHOT_EXTRA,
+        SendGateObserver,
+        evaluate_precheck,
+    )
+    from send_gate.onnx_rhythm import OnnxRhythm  # type: ignore[no-redef]
+
+# 兼容 v0.9.x 调用方与测试：旧策略仍是默认的 legacy 入口。
+decide_answers = decide_legacy
 
 PLUGIN_NAME = "astrbot_plugin_attention_gate"
 VERSION = "0.9.4"
@@ -189,25 +228,6 @@ DEFAULT_QUESTIONS: dict[str, Any] = {
             "3 很适合接：正中兴趣、时机好、接话会自然有趣",
         ],
     },
-}
-
-DEFAULT_THRESHOLDS = {
-    "is_mentioned": 0.60,
-    "is_persona_fit": 0.55,
-    "is_group_topic_fit": 0.55,
-    "is_good_moment": 0.45,
-    "is_continuation": 0.50,
-    "is_risky": 0.50,
-    "is_directed_elsewhere": 0.65,
-    "directed_elsewhere_hook_max": 0.70,
-    "has_reply_hook": 0.60,
-    "is_answer_seeking": 0.65,
-    "is_complete_turn": 0.55,
-    "reply_value": 1.65,
-    "continuation_reply_value": 1.20,
-    "is_impulse": 0.72,
-    "impulse_reply_value": 1.20,
-    "impulse_risk": 0.30,
 }
 
 
@@ -429,82 +449,6 @@ def profile_text(interests: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
-def decide_answers(
-    nouls: dict[str, float],
-    score: float | None,
-    continuation: bool,
-    thresholds: dict[str, float] | None = None,
-    *,
-    addressed_to_bot: bool = False,
-) -> tuple[bool, str]:
-    """纯函数：把 Jev 的答案映射成 act / pass。"""
-
-    th = dict(DEFAULT_THRESHOLDS)
-    if thresholds:
-        th.update({k: _as_float(v, th[k]) for k, v in thresholds.items() if k in th})
-
-    risk = _as_float(nouls.get("is_risky"), 0.0)
-    moment = _as_float(nouls.get("is_good_moment"), 0.0)
-    persona = _as_float(nouls.get("is_persona_fit"), 0.0)
-    group_topic = _as_float(nouls.get("is_group_topic_fit"), 0.0)
-    mentioned = _as_float(nouls.get("is_mentioned"), 0.0)
-    continuation_p = _as_float(nouls.get("is_continuation"), 0.0)
-    impulse = _as_float(nouls.get("is_impulse"), 0.0)
-    directed_elsewhere = _as_float(nouls.get("is_directed_elsewhere"), 0.0)
-    answer_seeking = _as_float(nouls.get("is_answer_seeking"), 0.0)
-    complete_turn = _as_float(nouls.get("is_complete_turn"), 1.0)
-    # 问题被关闭/旧配置没有该问题时，hook 默认放行，避免误杀全部消息。
-    reply_hook = _as_float(nouls.get("has_reply_hook"), 1.0)
-    value = _as_float(score, 0.0)
-
-    if risk >= th["is_risky"]:
-        return False, f"risk({risk:.2f})"
-    if moment < th["is_good_moment"]:
-        return False, f"moment({moment:.2f})"
-
-    # 这条消息是否已经明确属于别人：一对一互聊、指挥另一个 Bot、
-    # 或明显在回应某个人。即使分值高，也不应插话。
-    # 明确叫到当前 Bot 名字时不套用这两个硬门。
-    if not addressed_to_bot:
-        if (
-            directed_elsewhere >= th["is_directed_elsewhere"]
-            and reply_hook < th["directed_elsewhere_hook_max"]
-        ):
-            return False, f"directed_elsewhere({directed_elsewhere:.2f})"
-        if reply_hook < th["has_reply_hook"]:
-            return False, f"no_reply_hook({reply_hook:.2f})"
-        if answer_seeking >= th["is_answer_seeking"]:
-            return False, f"answer_seeking({answer_seeking:.2f})"
-        if complete_turn < th["is_complete_turn"]:
-            return False, f"incomplete_turn({complete_turn:.2f})"
-
-    # 第三层：突发回复欲望。不需要兴趣匹配，但风险要求更严。
-    if (
-        impulse >= th["is_impulse"]
-        and value >= th["impulse_reply_value"]
-        and risk <= th["impulse_risk"]
-    ):
-        return True, f"impulse({impulse:.2f}, value={value:.2f})"
-
-    interest_ok = (
-        persona >= th["is_persona_fit"] or group_topic >= th["is_group_topic_fit"]
-    )
-    if not interest_ok and mentioned < th["is_mentioned"]:
-        return False, "interest_low"
-
-    if (
-        continuation
-        and continuation_p >= th["is_continuation"]
-        and value >= th["continuation_reply_value"]
-    ):
-        return True, f"continuation(value={value:.2f}, p={continuation_p:.2f})"
-    if value >= th["reply_value"]:
-        return True, f"value({value:.2f})"
-    if mentioned >= th["is_mentioned"] and value >= 1.2:
-        return True, f"mention(value={value:.2f})"
-    return False, f"value_low({value:.2f})"
-
-
 def extract_nouls(answers: dict[str, Any]) -> tuple[dict[str, float], float | None]:
     nouls: dict[str, float] = {}
     score: float | None = None
@@ -545,14 +489,16 @@ class AttentionGatePlugin(Star):
             revalidate_getter=self._send_gate_revalidate_proactive,
             active_judge=self._send_gate_active_judge,
             candidate_dropped=self._restore_active_candidate_cooldown,
+            mode_getter=self._gate_mode,
         )
         self._msg_embedding_cache: OrderedDict[str, list[float]] = OrderedDict()
         self._profile_embedding_cache: dict[str, tuple[str, list[list[float]]]] = {}
         logger.info(
-            "%s v%s 已加载 | dry_run=%s | groups=%s | model=%s | endpoint=%s",
+            "%s v%s 已加载 | mode=%s | policy=%s | groups=%s | model=%s | endpoint=%s",
             LOG,
             VERSION,
-            self._bool("dry_run", True),
+            self._gate_mode(),
+            self._decision_policy(),
             self._groups() or "全部群聊",
             str(self._cfg("model", DEFAULT_JEV_MODEL) or DEFAULT_JEV_MODEL),
             self._endpoint_url(),
@@ -560,6 +506,9 @@ class AttentionGatePlugin(Star):
 
     async def initialize(self) -> None:
         """插件激活时预热 ONNX；下载/加载放在后台，不阻塞 AstrBot 启动。"""
+        # 先确保数据目录存在，trace 存储需要写入 SQLite。
+        self._data_dir_path()
+        self._traces()
         starter = getattr(self._send_gate, "start_onnx_warmup", None)
         if callable(starter):
             task = starter()
@@ -568,6 +517,13 @@ class AttentionGatePlugin(Star):
 
     async def terminate(self) -> None:
         """插件停用/重载时取消后台预热任务。"""
+        store = getattr(self, "_trace_store", None)
+        if store is not None:
+            try:
+                store.close()
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("%s 关闭 trace 存储失败: %s", LOG, exc)
+            self._trace_store = None
         canceller = getattr(self._send_gate, "cancel_onnx_warmup", None)
         if callable(canceller):
             canceller()
@@ -600,6 +556,69 @@ class AttentionGatePlugin(Star):
         if isinstance(value, str):
             return value.strip().lower() in {"1", "true", "yes", "on", "是", "开"}
         return default if value is None else bool(value)
+
+    # ------------------------------------------------------------------
+    # 运行模式：off / shadow / enforce
+    # ------------------------------------------------------------------
+
+    def _explicit_gate_mode(self) -> bool:
+        raw = str(self._cfg("gate_mode", "") or "").strip().lower()
+        return raw in {"off", "shadow", "enforce"}
+
+    def _legacy_gate_mode(self) -> str:
+        """按 v0.9.4 的 enable/dry_run/enforce 组合推导模式。"""
+
+        if not self._bool("enable", True):
+            return "off"
+        if self._bool("dry_run", True):
+            return "shadow"
+        # 发送门控开启但自身处于 dry-run 时，整体仍视为 shadow；
+        # 未启用发送门控时，旧版主动层本来就会真实发送。
+        if self._bool("send_gate_enable", False) and self._bool(
+            "send_gate_dry_run", True
+        ):
+            return "shadow"
+        return "enforce"
+
+    def _gate_mode(self) -> str:
+        raw = str(self._cfg("gate_mode", "") or "").strip().lower()
+        if raw in {"off", "shadow", "enforce"}:
+            return raw
+        # auto / 空 / 非法值：迁移旧配置，避免升级后语义突变。
+        return self._legacy_gate_mode()
+
+    def _is_shadow(self) -> bool:
+        return self._gate_mode() == "shadow"
+
+    def _is_enforce(self) -> bool:
+        return self._gate_mode() == "enforce"
+
+    def _decision_policy(self) -> str:
+        raw = str(self._cfg("decision_policy", "balanced") or "balanced").strip()
+        return raw.lower() if raw.lower() in {"balanced", "legacy"} else "balanced"
+
+    def _trace_gate_mode_migration(self) -> None:
+        if getattr(self, "_gate_mode_migration_logged", False):
+            return
+        self._gate_mode_migration_logged = True
+        if self._explicit_gate_mode():
+            return
+        try:
+            self._ledger(
+                {
+                    "ts": time.time(),
+                    "time": _now_text(),
+                    "kind": "config_migrated",
+                    "gate_mode": self._gate_mode(),
+                    "source": "legacy",
+                    "enable": self._bool("enable", True),
+                    "dry_run": self._bool("dry_run", True),
+                    "send_gate_dry_run": self._bool("send_gate_dry_run", True),
+                    "send_gate_enforce": self._bool("send_gate_enforce", False),
+                }
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("%s 记录配置迁移失败: %s", LOG, exc)
 
     def _json_cfg(self, key: str, default: Any) -> Any:
         return _parse_json_value(self._cfg(key, default), default)
@@ -639,6 +658,7 @@ class AttentionGatePlugin(Star):
             "good_moment_threshold": "is_good_moment",
             "risk_threshold": "is_risky",
             "reply_value_threshold": "reply_value",
+            "question_reply_value_threshold": "question_reply_value",
             "continuation_value_threshold": "continuation_reply_value",
             "mentioned_threshold": "is_mentioned",
             "impulse_threshold": "is_impulse",
@@ -709,6 +729,92 @@ class AttentionGatePlugin(Star):
     # 缓冲
     # ------------------------------------------------------------------
 
+    # ------------------------------------------------------------------
+    # SQLite trace
+    # ------------------------------------------------------------------
+
+    def _traces(self) -> TraceStore | None:
+        """懒加载 trace 存储；未进入 initialize 的测试实例不创建。"""
+
+        store = getattr(self, "_trace_store", None)
+        if store is not None:
+            return store
+        if getattr(self, "_data_dir", None) is None:
+            return None
+        try:
+            store = TraceStore(
+                self._data_dir_path(),
+                config_getter=self._cfg,
+                logger=logger,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("%s 初始化 trace 存储失败: %s", LOG, exc)
+            return None
+        self._trace_store = store
+        return store
+
+    def _record_decision_trace(
+        self,
+        event: AstrMessageEvent,
+        group_id: str,
+        record: dict[str, Any],
+        mode: str,
+        action: str,
+        ledger: dict[str, Any],
+    ) -> str:
+        store = self._traces()
+        if store is None:
+            return ""
+        decision = ledger.get("decision") or {}
+        judge = ledger.get("judge") or {}
+        try:
+            trace_id = store.record_trace(
+                {
+                    "mode": mode,
+                    "umo": str(getattr(event, "unified_msg_origin", "") or ""),
+                    "group_id": group_id,
+                    "sender_id": str(record.get("sender_id") or ""),
+                    "kind": "decision",
+                    "target_message_id": str(record.get("message_id") or ""),
+                    "action": action,
+                    "score": decision.get("score", judge.get("reply_value")),
+                    "hard_vetoes": decision.get("hard_vetoes") or [],
+                    "soft_vetoes": decision.get("soft_vetoes") or [],
+                    "extra": {
+                        "policy": ledger.get("policy"),
+                        "reason": ledger.get("reason"),
+                        "prefilter": ledger.get("prefilter"),
+                        "signals": ledger.get("signals"),
+                        "content": str(record.get("content") or ""),
+                    },
+                }
+            )
+            store.record_event(
+                trace_id,
+                "decision",
+                {
+                    "reason": ledger.get("reason"),
+                    "action": action,
+                    "policy": ledger.get("policy"),
+                    "signals": ledger.get("signals"),
+                },
+            )
+            event.set_extra("attention_trace_id", trace_id)
+            return trace_id
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("%s 记录 trace 失败: %s", LOG, exc)
+            return ""
+
+    def _trace_event(
+        self, trace_id: str, stage: str, data: dict[str, Any] | None = None
+    ) -> None:
+        if not trace_id:
+            return
+        store = self._traces()
+        if store is None:
+            return
+        store.record_event(trace_id, stage, data or {})
+
     def _state(self, group_id: str) -> dict[str, Any]:
         state = self._states.get(group_id)
         if state is None:
@@ -730,6 +836,7 @@ class AttentionGatePlugin(Star):
                 "unanswered": deque(maxlen=30),
                 "last_bot_reply": "",
                 "active_candidate_pending": None,
+                "sent_targets": deque(maxlen=50),
             }
             self._states[group_id] = state
         return state
@@ -809,6 +916,20 @@ class AttentionGatePlugin(Star):
             if len(turn) >= 6:
                 break
         return list(reversed(turn))
+
+    def _buffer_after(
+        self, state: dict[str, Any], target: dict[str, Any]
+    ) -> list[dict[str, Any]]:
+        """返回缓冲区里目标消息之后的记录，用于本地语义信号。"""
+
+        items = list(state.get("buffer") or ())
+        target_id = str(target.get("message_id") or "")
+        if not target_id:
+            return []
+        for index in range(len(items) - 1, -1, -1):
+            if str(items[index].get("message_id") or "") == target_id:
+                return items[index + 1 :]
+        return []
 
     def _trim_dispatches(self, state: dict[str, Any], now: float) -> None:
         dispatches = state["dispatches"]
@@ -1374,21 +1495,51 @@ class AttentionGatePlugin(Star):
             if addressed_to_bot
             else self._thresholds_for_state(state, str(event.get_sender_id() or ""))
         )
-        act, reason = decide_answers(
-            nouls,
-            score,
-            continuation,
-            thresholds,
-            addressed_to_bot=addressed_to_bot,
+        signals = local_semantic_signals(
+            target,
+            self._buffer_after(state, target),
+            last_bot_reply=str(state.get("last_bot_reply") or ""),
         )
+        policy = self._decision_policy()
+        if policy == "balanced":
+            decision = decide_semantic(
+                nouls,
+                score,
+                continuation,
+                thresholds,
+                addressed_to_bot=addressed_to_bot,
+                context={"signals": signals, "addressed_to_bot": addressed_to_bot},
+                explicit_stop_hard=self._bool("decision_explicit_stop_hard", True),
+            )
+            act = decision.is_reply
+        else:
+            act, legacy_reason = decide_legacy(
+                nouls,
+                score,
+                continuation,
+                thresholds,
+                addressed_to_bot=addressed_to_bot,
+            )
+            decision = make_result(
+                ACTION_REPLY if act else ACTION_SILENCE,
+                _as_float(score, 0.0),
+                legacy_reason,
+                decision_policy="legacy",
+                threshold=thresholds.get(
+                    "reply_value", DEFAULT_THRESHOLDS["reply_value"]
+                ),
+                details={"signals": signals, "nouls": nouls},
+            )
         return (
             act,
-            reason,
+            decision.reason,
             {
                 "nouls": nouls,
                 "reply_value": score,
                 "idle": state_view.get("idle_state", {}),
                 "answers": answers,
+                "signals": signals,
+                "decision": decision.to_dict(),
             },
         )
 
@@ -1538,15 +1689,22 @@ class AttentionGatePlugin(Star):
                     LOG,
                 )
             return False
-        return (
-            self._bool("send_gate_enable", False)
-            and self._bool("send_gate_enforce", False)
-            and not self._bool("send_gate_dry_run", True)
-            and not self._bool("dry_run", True)
-        )
+        if not self._bool("send_gate_enable", False):
+            return False
+        return self._is_enforce()
 
     def _send_gate_group_in_scope(self, group_id: str) -> bool:
-        groups = self._cfg("send_gate_enforce_groups", [])
+        if not self._bool("send_gate_enable", False):
+            return False
+        mode = self._gate_mode()
+        if mode == "off":
+            return False
+        key = (
+            "send_gate_enforce_groups"
+            if mode == "enforce"
+            else "send_gate_enabled_groups"
+        )
+        groups = self._cfg(key, [])
         if not isinstance(groups, list):
             groups = [groups]
         groups = {str(x).strip() for x in groups if str(x).strip()}
@@ -1619,6 +1777,9 @@ class AttentionGatePlugin(Star):
         self, event: AstrMessageEvent
     ) -> AsyncGenerator[Any, None]:
         if not self._bool("enable", True):
+            return
+        self._trace_gate_mode_migration()
+        if self._gate_mode() == "off":
             return
         if event.is_stopped():
             # quiet_hours / 黑名单 / 其他前置插件已经拦停，不再判断。
@@ -1708,21 +1869,29 @@ class AttentionGatePlugin(Star):
             raise
         if not prefilter_ok:
             state["cooldown_until"] = cooldown_prev
-            self._ledger(
-                {
-                    "ts": time.time(),
-                    "time": _now_text(),
-                    "group": group_id,
-                    "sender": record["sender_name"],
-                    "sender_id": record["sender_id"],
-                    "message_id": record["message_id"],
-                    "content": record["content"],
-                    "reason": prefilter_reason,
-                    "act": False,
-                    "dry_run": self._bool("dry_run", True),
-                    "prefilter": prefilter_reason,
-                }
+            ledger = {
+                "ts": time.time(),
+                "time": _now_text(),
+                "group": group_id,
+                "sender": record["sender_name"],
+                "sender_id": record["sender_id"],
+                "message_id": record["message_id"],
+                "content": record["content"],
+                "reason": prefilter_reason,
+                "act": False,
+                "dry_run": self._gate_mode() != "enforce",
+                "mode": self._gate_mode(),
+                "prefilter": prefilter_reason,
+            }
+            ledger["trace_id"] = self._record_decision_trace(
+                event,
+                group_id,
+                record,
+                self._gate_mode(),
+                ACTION_SILENCE,
+                ledger,
             )
+            self._ledger(ledger)
             return
 
         if self._defer_active_decision() and self._send_gate_group_in_scope(group_id):
@@ -1739,6 +1908,18 @@ class AttentionGatePlugin(Star):
             candidate_prompt = self._dispatch_prompt(
                 group_id, state, target, "candidate"
             )
+            trace_id = self._record_decision_trace(
+                event,
+                group_id,
+                record,
+                self._gate_mode(),
+                ACTION_WAIT,
+                {
+                    "reason": "candidate_waiting",
+                    "mode": self._gate_mode(),
+                    "prefilter": prefilter_reason,
+                },
+            )
             event.set_extra(
                 ACTIVE_CANDIDATE_EXTRA,
                 {
@@ -1751,6 +1932,7 @@ class AttentionGatePlugin(Star):
                     "cooldown_prev": cooldown_prev,
                     "cooldown_reserved_until": pending_until,
                     "pending_id": pending_id,
+                    "trace_id": trace_id,
                 },
             )
             # 必须在 request_llm 之前确定主聊天模型；AstrBot 会在
@@ -1768,7 +1950,9 @@ class AttentionGatePlugin(Star):
         except Exception:
             state["cooldown_until"] = cooldown_prev
             raise
-        dry_run = self._bool("dry_run", True)
+        mode = self._gate_mode()
+        dry_run = mode != "enforce"
+        decision_info = detail.get("decision") or {}
         ledger = {
             "ts": time.time(),
             "time": _now_text(),
@@ -1780,18 +1964,52 @@ class AttentionGatePlugin(Star):
             "reason": reason,
             "act": act,
             "dry_run": dry_run,
+            "mode": mode,
+            "policy": self._decision_policy(),
+            "decision": decision_info,
+            "signals": detail.get("signals", {}),
             "prefilter": prefilter_reason,
             "judge": detail,
         }
+        trace_id = self._record_decision_trace(
+            event,
+            group_id,
+            record,
+            mode,
+            str(decision_info.get("action") or ACTION_SILENCE),
+            ledger,
+        )
+        ledger["trace_id"] = trace_id
         if not act:
             state["cooldown_until"] = cooldown_prev
+            ledger["action"] = (
+                ACTION_WAIT
+                if decision_info.get("action") == ACTION_WAIT
+                else ACTION_SILENCE
+            )
             self._ledger(ledger)
             return
         if dry_run:
             state["cooldown_until"] = cooldown_prev
-            ledger["action"] = "dry_run"
+            ledger["action"] = "shadow" if mode == "shadow" else "dry_run"
+            ledger["would_action"] = ACTION_REPLY
+            self._trace_event(
+                trace_id,
+                "shadow",
+                {
+                    "would_action": ACTION_REPLY,
+                    "reason": reason,
+                    "score": decision_info.get("score"),
+                },
+            )
             self._ledger(ledger)
-            logger.info("%s dry-run act: %s | %s", LOG, record["content"][:50], reason)
+            logger.info(
+                "%s %s would act: %s | %s",
+                LOG,
+                mode,
+                record["content"][:50],
+                reason,
+            )
             return
 
         conversation, _cid = await self._current_conversation(event)
@@ -1807,6 +2025,14 @@ class AttentionGatePlugin(Star):
         ledger["provider_id"] = provider_id
         ledger["action"] = "dispatch"
         ledger["cooldown_until"] = state["cooldown_until"]
+        store = self._traces()
+        if store is not None and trace_id:
+            store.update_trace(trace_id, released_at=time.time())
+        self._trace_event(
+            trace_id,
+            "release",
+            {"provider_id": provider_id, "reason": reason},
+        )
         self._ledger(ledger)
         yield event.request_llm(
             prompt=prompt,
@@ -1836,6 +2062,134 @@ class AttentionGatePlugin(Star):
             return
         chain.insert(0, Reply(id=target, chain=[]))
 
+    @filter.on_decorating_result(priority=90000)
+    async def precheck_outgoing_result(self, event: AstrMessageEvent) -> None:
+        """发送前复核：撤回、他人已答、话题结束、重复目标。
+
+        与旧版“只要撤回/已答就终止”不同：默认只去掉错误引用，
+        允许对撤回这件事做反应，也允许补充/附和已有回答。
+        """
+
+        if self._gate_mode() == "off":
+            return
+        if not self._bool("precheck_enable", True):
+            return
+        snapshot = event.get_extra(PRECHECK_SNAPSHOT_EXTRA)
+        if not isinstance(snapshot, dict):
+            return
+        result = event.get_result()
+        chain = getattr(result, "chain", None) if result else None
+        if not chain:
+            return
+
+        target_id = str(snapshot.get("target_message_id") or "").strip()
+        group_id = str(snapshot.get("group_id") or event.get_group_id() or "")
+        released_at = _as_float(snapshot.get("released_at"), 0.0)
+        state = self._states.get(group_id) if group_id else None
+        after = self._buffer_after(state, {"message_id": target_id}) if state else []
+        new_after = [
+            item
+            for item in after
+            if _as_float(item.get("ts"), 0.0) >= released_at
+        ]
+        answer_texts = [
+            str(item.get("content") or "")
+            for item in new_after
+            if not item.get("is_self")
+            and not item.get("is_bot")
+            and answer_like(str(item.get("content") or ""))
+        ]
+        latest = new_after[-1] if new_after else None
+        closed = bool(
+            latest and explicit_stop(str(latest.get("content") or ""))
+        )
+        completion_text = "".join(
+            str(getattr(comp, "text", ""))
+            for comp in chain
+            if isinstance(comp, Plain) and getattr(comp, "text", None)
+        )
+        outcome = evaluate_precheck(
+            target_message_id=target_id,
+            completion_text=completion_text,
+            quote_target_id=str(
+                snapshot.get("quote_target_id") or target_id
+            ),
+            recalled=self._send_gate.was_recalled(target_id),
+            closed=closed,
+            answer_texts=answer_texts,
+            new_message_count=len(new_after),
+            duplicate_target=bool(
+                state and target_id in state.get("sent_targets", ())
+            ),
+            policies={
+                "recall": str(
+                    self._cfg("precheck_recall_policy", "reaction_allowed")
+                    or "reaction_allowed"
+                ),
+                "answered": str(
+                    self._cfg("precheck_answered_policy", "allow_if_value")
+                    or "allow_if_value"
+                ),
+                "closed": str(self._cfg("precheck_closed_policy", "drop") or "drop"),
+                "new_message": str(
+                    self._cfg("precheck_new_message_policy", "revalidate")
+                    or "revalidate"
+                ),
+            },
+            revalidate_threshold=_as_float(
+                self._cfg("precheck_duplicate_threshold", 0.62), 0.62
+            ),
+        )
+        trace_id = str(
+            snapshot.get("trace_id")
+            or event.get_extra("attention_trace_id")
+            or ""
+        )
+        self._trace_event(
+            trace_id,
+            "precheck",
+            {
+                "action": outcome["action"],
+                "reasons": outcome["reasons"],
+                "details": outcome["details"],
+                "target_message_id": target_id,
+            },
+        )
+        action = outcome["action"]
+        if action == ACTION_DROP:
+            self._trace_event(
+                trace_id,
+                "cancel",
+                {"stage": "precheck", "reasons": outcome["reasons"]},
+            )
+            try:
+                event.stop_event()
+            except Exception:
+                pass
+            return
+        if action == "strip_quote":
+            quote_id = str(snapshot.get("quote_target_id") or target_id)
+            kept = [
+                comp
+                for comp in chain
+                if not (
+                    isinstance(comp, Reply)
+                    and str(getattr(comp, "id", "")) == quote_id
+                )
+            ]
+            if not kept:
+                self._trace_event(
+                    trace_id,
+                    "cancel",
+                    {"stage": "precheck", "reasons": ["empty_after_strip_quote"]},
+                )
+                try:
+                    event.stop_event()
+                except Exception:
+                    pass
+                return
+            result.chain = kept
+
     @filter.after_message_sent()
     async def on_after_message_sent(self, event: AstrMessageEvent) -> None:
         if not self._bool("enable", True) or event.is_private_chat():
@@ -1861,6 +2215,19 @@ class AttentionGatePlugin(Star):
         if not text:
             return
         state = self._state(group_id)
+        target = str(event.get_extra(TRIGGER_QUOTE_EXTRA) or "").strip()
+        if target:
+            state["sent_targets"].append(target)
+        trace_id = str(event.get_extra("attention_trace_id") or "")
+        if trace_id:
+            store = self._traces()
+            if store is not None:
+                store.update_trace(trace_id, sent_at=time.time(), send_ok=True)
+            self._trace_event(
+                trace_id,
+                "send",
+                {"chars": len(text), "target_message_id": target},
+            )
         bot_names = self._bot_names()
         record = {
             "ts": time.time(),
@@ -2156,7 +2523,7 @@ class AttentionGatePlugin(Star):
         other_bots = {str(x) for x in (self._cfg("other_bot_ids", []) or [])}
         if sender_id in other_bots:
             return False
-        dryrun = self._bool("send_gate_dry_run", True)
+        dryrun = self._gate_mode() == "shadow"
         key = "send_gate_enabled_groups" if dryrun else "send_gate_enforce_groups"
         groups = self._cfg(key, [])
         if not isinstance(groups, list):
@@ -2191,7 +2558,7 @@ class AttentionGatePlugin(Star):
         self, event: AstrMessageEvent, req: ProviderRequest
     ) -> None:
         """最后一道 on_llm_request：记录是否真正交给模型。"""
-        if not self._bool("send_gate_enforce", False):
+        if not self._is_enforce():
             return
         if not event.get_extra("send_gate_released", False):
             return

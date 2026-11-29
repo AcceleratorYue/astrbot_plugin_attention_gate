@@ -4,11 +4,39 @@
     "type": "bool",
     "default": true
   },
-  "dry_run": {
-    "description": "【基础】只判断不发送（dry-run）",
+  "gate_mode": {
+    "description": "【基础】运行模式（off / shadow / enforce）",
+    "type": "string",
+    "options": [
+      "auto",
+      "off",
+      "shadow",
+      "enforce"
+    ],
+    "default": "auto",
+    "hint": "auto=按旧 enable/dry_run 配置自动迁移；off=关闭判断与发送门控；shadow=完整判断并记录但不拦截、不改请求、不发送；enforce=真实拦截和发送"
+  },
+  "decision_policy": {
+    "description": "【基础】主动回复判定策略",
+    "type": "string",
+    "options": [
+      "balanced",
+      "legacy"
+    ],
+    "default": "balanced",
+    "hint": "balanced=硬安全门+软语义否决+分值（新）；legacy=v0.9.4 硬门行为（回滚用）"
+  },
+  "decision_explicit_stop_hard": {
+    "description": "【基础】明确终止语直接静默",
     "type": "bool",
     "default": true,
-    "hint": "开启时只写 decisions_*.jsonl，不触发回复"
+    "hint": "消息出现“别说了/不用回了/到此为止”等表达时直接不参与；关闭后降级为软否决"
+  },
+  "dry_run": {
+    "description": "【基础】只判断不发送（旧字段，已由 gate_mode 统一）",
+    "type": "bool",
+    "default": true,
+    "hint": "仅在 gate_mode=auto 时用于迁移；新配置请使用 gate_mode"
   },
   "enabled_groups": {
     "description": "【基础】群聊白名单",
@@ -288,6 +316,12 @@
     "description": "【判断阈值】回复价值阈值（0~3）",
     "type": "float",
     "default": 1.65
+  },
+  "question_reply_value_threshold": {
+    "description": "【判断阈值】未解决问题的最低价值",
+    "type": "float",
+    "default": 1.35,
+    "hint": "balanced 策略下，未解决且符合人格/群话题/冲动的提问，价值达到该值即可回复；legacy 策略不使用"
   },
   "continuation_value_threshold": {
     "description": "【判断阈值】接话延续价值阈值",
@@ -748,5 +782,75 @@
     "type": "bool",
     "default": false,
     "hint": "仅在调试时打开，记录前 80 字"
+  },
+  "precheck_enable": {
+    "description": "【发送前复核】启用发送前二次检查",
+    "type": "bool",
+    "default": true,
+    "hint": "模型生成后、真正发送前检查撤回/他人已答/话题结束/重复目标"
+  },
+  "precheck_recall_policy": {
+    "description": "【发送前复核】目标被撤回时的策略",
+    "type": "string",
+    "options": [
+      "reaction_allowed",
+      "drop",
+      "keep"
+    ],
+    "default": "reaction_allowed",
+    "hint": "reaction_allowed=去掉引用后继续发送反应；drop=放弃；keep=保留原样（不推荐）"
+  },
+  "precheck_answered_policy": {
+    "description": "【发送前复核】他人已回答时的策略",
+    "type": "string",
+    "options": [
+      "allow_if_value",
+      "drop"
+    ],
+    "default": "allow_if_value",
+    "hint": "allow_if_value=补充/附和/纠错可发，纯重复才丢；drop=已答即丢"
+  },
+  "precheck_closed_policy": {
+    "description": "【发送前复核】话题明确结束时的策略",
+    "type": "string",
+    "options": [
+      "drop",
+      "keep"
+    ],
+    "default": "drop"
+  },
+  "precheck_new_message_policy": {
+    "description": "【发送前复核】生成期间出现新消息时的策略",
+    "type": "string",
+    "options": [
+      "revalidate",
+      "keep"
+    ],
+    "default": "revalidate",
+    "hint": "第一版 revalidate 只记录，不额外阻塞；保留二次重判接口"
+  },
+  "precheck_duplicate_threshold": {
+    "description": "【发送前复核】重复回答相似度阈值",
+    "type": "float",
+    "default": 0.62,
+    "hint": "回复正文与他人答案的字符二元组相似度达到该值时视为重复"
+  },
+  "trace_enable": {
+    "description": "【追踪】启用 SQLite 请求追踪",
+    "type": "bool",
+    "default": true,
+    "hint": "写入 trace.db，供日志/后续 WebUI 查看；关闭后只保留 JSONL 决策日志"
+  },
+  "trace_retention_days": {
+    "description": "【追踪】trace 保留天数",
+    "type": "int",
+    "default": 3,
+    "hint": "启动时与写入过程中自动清理过期记录"
+  },
+  "trace_store_content": {
+    "description": "【追踪】在 trace 中保存消息正文",
+    "type": "bool",
+    "default": false,
+    "hint": "默认只保存正文哈希与长度；调试时才开启，正文截断到 500 字"
   }
 }

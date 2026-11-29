@@ -37,6 +37,7 @@ ROOT_EXTRA = "_send_gate_root_token"
 ROOT_TICKET_EXTRA = "_send_gate_root_ticket"
 ACTIVE_CANDIDATE_EXTRA = "send_gate_active_candidate"
 DECISION_BUDGET_EXTRA = "send_gate_decision_budget"
+PRECHECK_SNAPSHOT_EXTRA = "send_gate_pre_send_snapshot"
 ENFORCE_KINDS = USER_FACING_KINDS
 COMPLETENESS_KINDS = {CHAT, CHAT_PRIVATE}
 
@@ -81,6 +82,7 @@ class SendGateObserver:
         revalidate_getter: Callable[..., Any] | None = None,
         active_judge: Callable[[Any, Any, Any], Any] | None = None,
         candidate_dropped: Callable[[Any], Any] | None = None,
+        mode_getter: Callable[[], str] | None = None,
     ) -> None:
         self._config = config
         self._config_getter = config_getter
@@ -91,8 +93,10 @@ class SendGateObserver:
         self._revalidate_getter = revalidate_getter
         self._active_judge = active_judge
         self._candidate_dropped = candidate_dropped
+        self._mode_getter = mode_getter
         self._lanes: dict[str, _Lane] = {}
         self._recent: dict[str, deque[_Buffered]] = {}
+        self._recalled: dict[str, float] = {}
         self._non_dry_run_warned = False
 
     # ------------------------------------------------------------------
@@ -139,14 +143,35 @@ class SendGateObserver:
     def _base_enabled(self) -> bool:
         return self._bool("send_gate_enable", False)
 
+    def _gate_mode(self) -> str:
+        """统一运行模式：优先由主插件注入，独立测试时按旧字段推导。"""
+
+        if self._mode_getter is not None:
+            try:
+                mode = str(self._mode_getter() or "").strip().lower()
+                if mode in {"off", "shadow", "enforce"}:
+                    return mode
+            except Exception:
+                pass
+        raw = str(self._cfg("gate_mode", "") or "").strip().lower()
+        if raw in {"off", "shadow", "enforce"}:
+            return raw
+        if not self._base_enabled():
+            return "off"
+        if self._bool("send_gate_dry_run", True):
+            return "shadow"
+        if self._bool("send_gate_enforce", False):
+            return "enforce"
+        return "off"
+
     def _dryrun_enabled(self) -> bool:
-        return self._bool("send_gate_dry_run", True)
+        return self._gate_mode() == "shadow"
 
     def _enforce_enabled(self) -> bool:
-        return self._bool("send_gate_enforce", False)
+        return self._gate_mode() == "enforce"
 
     def _observe_for(self, event: Any, info: RequestInfo) -> bool:
-        if not self._base_enabled():
+        if not self._base_enabled() or self._gate_mode() == "off":
             return False
         if info.is_private and not self._bool("send_gate_observe_private", True):
             return False
@@ -158,9 +183,6 @@ class SendGateObserver:
 
     def _enforce_for(self, event: Any, info: RequestInfo) -> bool:
         if not self._base_enabled() or not self._enforce_enabled():
-            return False
-        # dry-run 优先级高于 enforce：只观察，绝不 stop/延迟。
-        if self._dryrun_enabled():
             return False
         if info.kind not in ENFORCE_KINDS:
             return False
@@ -641,6 +663,35 @@ class SendGateObserver:
                         event.set_extra("send_gate_released", True)
                     except Exception:
                         pass
+                    # 发送前复核所需的快照：目标、释放时间、trace。
+                    try:
+                        payload = event.get_extra(ACTIVE_CANDIDATE_EXTRA) or {}
+                        candidate_message_id = (
+                            str(payload.get("message_id") or "")
+                            if isinstance(payload, dict)
+                            else ""
+                        )
+                        target_id = candidate_message_id or str(
+                            lane.root_message_id or ""
+                        )
+                        event.set_extra(
+                            PRECHECK_SNAPSHOT_EXTRA,
+                            {
+                                "trace_id": str(
+                                    event.get_extra("attention_trace_id") or ""
+                                ),
+                                "target_message_id": target_id,
+                                "quote_target_id": target_id,
+                                "root_text": str(lane.root_text or "")[:500],
+                                "root_kind": lane.root_kind,
+                                "released_at": time.time(),
+                                "group_id": self._safe_group_id(event),
+                                "umo": str(getattr(info, "umo", "") or ""),
+                                "candidate": bool(candidate),
+                            },
+                        )
+                    except Exception:
+                        pass
                     self._close_lane(key, lane)
                     return
                 except asyncio.CancelledError:
@@ -961,6 +1012,8 @@ class SendGateObserver:
         target = str(message_id or "")
         if not needle or not target:
             return False
+        # 记下撤回 ID，发送前复核据此去掉引用/拦截。
+        self._recalled[target] = time.time()
         removed = False
         for key, lane in list(self._lanes.items()):
             if needle not in key:
@@ -1042,6 +1095,16 @@ class SendGateObserver:
         ]
         for key in recent_expired:
             self._recent.pop(key, None)
+        recall_ttl = self._int("send_gate_recall_memory_seconds", 600, 30)
+        for message_id, recorded_at in list(self._recalled.items()):
+            if now - recorded_at > recall_ttl:
+                self._recalled.pop(message_id, None)
+
+    def was_recalled(self, message_id: str) -> bool:
+        target = str(message_id or "")
+        if not target:
+            return False
+        return target in self._recalled
 
     def _record(
         self,
