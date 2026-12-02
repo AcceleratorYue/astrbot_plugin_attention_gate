@@ -648,6 +648,12 @@
     "default": true,
     "hint": "已由 gate_mode=shadow 取代；仅在 gate_mode=auto 迁移时读取，保留用于回滚"
   },
+  "send_gate_block_native_followup_private": {
+    "description": "【发送门控】阻止原生 follow-up capture 接管私聊",
+    "type": "bool",
+    "default": true,
+    "hint": "开启后，私聊生成过程中收到的新消息不再被 AstrBot 原生 follow-up 合并，而是重新进入发送门控；关闭可恢复框架默认行为"
+  },
   "send_gate_min_wait_seconds": {
     "description": "【发送门控】真实窗口最短安静等待（秒）",
     "type": "int",

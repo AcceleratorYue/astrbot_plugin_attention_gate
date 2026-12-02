@@ -58,6 +58,11 @@ try:  # 包内加载
         SendGateObserver,
         evaluate_precheck,
     )
+    from .send_gate.followup_guard import (
+        BLOCK_FOLLOWUP_EXTRA,
+        install_guard,
+        should_mark_private_followup,
+    )
     from .send_gate.onnx_rhythm import OnnxRhythm
     from .vision import VisionObserver
 except ImportError:  # 兼容测试直接 import main 的场景
@@ -81,6 +86,11 @@ except ImportError:  # 兼容测试直接 import main 的场景
         SendGateObserver,
         evaluate_precheck,
     )
+    from send_gate.followup_guard import (  # type: ignore[no-redef]
+        BLOCK_FOLLOWUP_EXTRA,
+        install_guard,
+        should_mark_private_followup,
+    )
     from send_gate.onnx_rhythm import OnnxRhythm  # type: ignore[no-redef]
     from vision import VisionObserver  # type: ignore[no-redef]
 
@@ -88,7 +98,7 @@ except ImportError:  # 兼容测试直接 import main 的场景
 decide_answers = decide_legacy
 
 PLUGIN_NAME = "astrbot_plugin_attention_gate"
-VERSION = "0.10.0"
+VERSION = "0.10.1"
 LOG = f"[{PLUGIN_NAME}]"
 
 DEFAULT_JEV_URL = "https://api.typesafe.ai/v1"
@@ -518,6 +528,7 @@ class AttentionGatePlugin(Star):
         # 先确保数据目录存在，trace 存储需要写入 SQLite。
         self._data_dir_path()
         self._traces()
+        install_guard()
         try:
             self._web_api_routes = register_web_apis(
                 self.context,
@@ -2654,6 +2665,24 @@ class AttentionGatePlugin(Star):
         if groups and group_id not in groups:
             return False
         return True
+
+    @filter.event_message_type(filter.EventMessageType.PRIVATE_MESSAGE, priority=900000)
+    async def mark_private_followup_guard(self, event: AstrMessageEvent) -> None:
+        """私聊进入原生 follow-up capture 前先打标，交回发送门控。"""
+
+        if not event.is_private_chat():
+            return
+        if not should_mark_private_followup(
+            enabled=self._bool("enable", True),
+            gate_mode=self._gate_mode(),
+            send_gate_enable=self._bool("send_gate_enable", False),
+            enforce_private=self._bool("send_gate_enforce_private", False),
+            block_enabled=self._bool(
+                "send_gate_block_native_followup_private", True
+            ),
+        ):
+            return
+        event.set_extra(BLOCK_FOLLOWUP_EXTRA, True)
 
     @filter.event_message_type(filter.EventMessageType.GROUP_MESSAGE, priority=-1)
     async def on_send_gate_group_message(self, event: AstrMessageEvent) -> None:

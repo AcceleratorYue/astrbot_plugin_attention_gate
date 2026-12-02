@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.10.1 (2026-12-03)
+修复私聊消息被 AstrBot 原生 follow-up capture 抢在发送门控之前消费的问题。
+
+### 私聊门控
+- 新增 `send_gate_block_native_followup_private`（默认 `true`）：私聊且 `send_gate_enforce_private=true` 时，在 `OnWaitingLLMRequestEvent` 之前给消息打标，并幂等包装 AstrBot 的 `try_capture_follow_up`，令其返回 `None`，让消息重新进入发送门控。
+- `gate_mode=shadow` 或私聊门控关闭时不拦截，保持框架默认行为。
+- 无标记的事件完全走原 capture 逻辑，不影响其它插件和群聊并发生态。
+- 新增回归测试覆盖标记条件、包装幂等性、配置开关和插件消息处理器。
+
 ## 0.10.0 (2026-11-29)
 统一运行模式与语义判定，新增发送前复核、SQLite trace/只读 WebUI 与可选图片视觉。
 

@@ -2,7 +2,7 @@
 
 项目仓库：<https://github.com/AcceleratorYue/astrbot_plugin_attention_gate>
 
-AstrBot 的消息发送门控插件（v0.10.0）。它把“要不要主动接话”“什么时候真正发送”“发送前是否仍然成立”拆成三层，并可选记录完整判定链路。
+AstrBot 的消息发送门控插件（v0.10.1）。它把“要不要主动接话”“什么时候真正发送”“发送前是否仍然成立”拆成三层，并可选记录完整判定链路。
 
 ```text
 主动判定层（v0.10 语义策略）：
@@ -209,6 +209,7 @@ WebUI 页面依赖 AstrBot 的插件页面 bridge 与 Web API 注册能力。运
 | `send_gate_enable` | 启用统一消息发送门控（默认 `false`）。`gate_mode` 决定它真实执行（enforce）、只观察（shadow）还是关闭（off） |
 | `send_gate_enforce_groups` | enforce 生效群，空=全部 |
 | `send_gate_enforce_private` | enforce 处理私聊 |
+| `send_gate_block_native_followup_private` | 阻止 AstrBot 原生 follow-up capture 接管私聊，默认 `true`；关闭后恢复框架默认行为 |
 | `send_gate_enabled_groups` | shadow 观察范围群，空=全部 |
 | `send_gate_observe_private` | shadow 观察私聊请求，默认 `true` |
 | `send_gate_min_wait_seconds` | 最后一条消息后的最短安静时间 |
@@ -407,7 +408,7 @@ root 合并 follower 文本和图片
 root 释放原请求
 ```
 
-同一个用户连续发消息时，不会产生第二个正式 LLM 请求。
+发送窗口内的同一用户连续消息会合并，不会产生第二个正式 LLM 请求；窗口外或已进入模型生成的私聊追加消息，由私聊 follow-up 保护交回 gate 重新判断。
 
 ### 请求类型
 
@@ -417,10 +418,14 @@ root 释放原请求
 主动回复：真实窗口
 poke：真实窗口
 群聊普通跟进：由群消息事件缓冲合并
-框架 follow-up capture：若平台已消费，不会重新进入 gate
+框架 follow-up capture：私聊默认阻止并交回 gate；群聊仍可能被框架消费
 ```
 
-AstrBot 的 follow-up capture 会在 `OnWaitingLLMRequest` 之前把同发送者消息并入正在运行的 Agent 轮次。这类消息不会重新产生 LLM 请求，因此不会经过 send_gate；群聊中未产生独立请求的普通跟进由本插件的群消息缓冲覆盖。
+AstrBot 的 follow-up capture 会在 `OnWaitingLLMRequest` 之前把同发送者消息并入正在运行的 Agent 轮次。这类消息不会重新产生 LLM 请求，因此不会经过 send_gate。
+
+处理方式：
+- **私聊**：`send_gate_enforce_private=true` 且 `send_gate_block_native_followup_private=true` 时，插件在私聊消息事件阶段打标，并在 AstrBot `try_capture_follow_up` 前拦截，让消息重新进入 `OnWaitingLLMRequestEvent`，由发送门控决定等待/合并/放行。该保护是幂等包装，没有标记时完全走原逻辑；`gate_mode=shadow` 时不拦截，避免改变框架行为。
+- **群聊**：未产生独立 LLM 请求的普通跟进仍由本插件的群消息缓冲覆盖；同发送者在 Agent 运行中的 capture 暂不强制拦截，避免破坏群聊并发生态。
 
 ### 群聊与私聊
 
@@ -521,7 +526,7 @@ precheck 的 LLM 二次重判（对生成期间的新消息重新调用模型判
 - 新增发送前复核（默认开启），撤回/已答不再一律取消或丢弃。
 - 新增 SQLite trace（默认开启，3 天保留、默认脱敏）和只读 WebUI。
 - 新增图片视觉（默认关闭）。
-- 版本号升到 `0.10.0`，`metadata.yaml` 同步。
+- 版本号升到 `0.10.0`，`metadata.yaml` 同步；0.10.1 增加私聊 follow-up capture 保护。
 
 ### 自动迁移规则
 
@@ -696,7 +701,7 @@ data/plugin_data/astrbot_plugin_attention_gate/send_gate_dryrun_YYYYMMDD.jsonl
 运行日志中的诊断：
 
 ```text
-[astrbot_plugin_attention_gate] v0.10.0 已加载 | mode=... | policy=...
+[astrbot_plugin_attention_gate] v0.10.1 已加载 | mode=... | policy=...
 send_gate handoff
 send_gate model response
 shadow would act: ...
@@ -737,7 +742,7 @@ shadow would act: ...
 - WebUI 只读：不能修改配置、不能触发发送、没有 SSE/实时推送；导出为脱敏 JSON，最多 500 条；
 - `trace_enable=false` 时只保留 JSONL 日志，WebUI 无数据；
 - 只有 `agent_runner.runner_type=local` 会触发 waiting hook；第三方 agent runner 下发送窗口不生效，主动回复退回非延迟判断；
-- AstrBot follow-up capture 在 OnWaitingLLMRequest 之前消费的消息不会重新进入 gate；
+- 群聊中同发送者的原生 follow-up capture 仍可能在 `OnWaitingLLMRequest` 之前消费消息；私聊可通过 `send_gate_block_native_followup_private` 阻止并由 gate 接管；
 - 图片仍作为附件和合并内容交给主模型；视觉摘要只注入 Jev state，不改变原始请求的图片；
 - 重启 AstrBot 后内存缓冲、窗口状态、视觉摘要缓存会清空；
 - 不依赖 `astrbot_plugin_debounce`，也不与其共享目录；同一群只保留一个回复闸门。
@@ -767,7 +772,7 @@ python -m unittest discover -s tests -v
 版本：
 
 ```text
-v0.10.0
+v0.10.1
 ```
 
 ---
