@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.10.2 (2026-12-04)
+适配 AstrBot 4.30 的 follow-up steering，修复私聊连发消息不再合并、每条消息各回一条的问题。
+
+### 私聊 follow-up
+- AstrBot 4.30 把原生 follow-up 从「runner capture 并入运行轮次」重写为「runtime steering：打断当前生成并在同一轮重新请求模型」，`try_capture_follow_up` 也随之改为 `(event, turn)` 两参签名；旧保护会把所有私聊追加消息都拦下，导致消息只能排队成第二轮、逐条回复。
+- 保护改为**按发送门控窗口判定**：只有在门控还有未释放的 root 窗口、需要把消息合并进同一个请求时才拦截；root 释放、模型开始生成后放行框架 steering，追加消息合并进当前轮次，只回一条。
+- 新增 `SendGateObserver.has_pending_window()` 判定未释放窗口；包装函数兼容 4.30 的 `(event, turn)` 调用并透传参数。
+- 安装包装时同时注册动态谓词；插件热重载只更新谓词，不重复套娃。
+- 新增回归测试：窗口内打标/窗口外放行、谓词热更新、两参 capture 调用、窗口释放与过期。
+
 ## 0.10.1 (2026-12-03)
 修复私聊消息被 AstrBot 原生 follow-up capture 抢在发送门控之前消费的问题。
 

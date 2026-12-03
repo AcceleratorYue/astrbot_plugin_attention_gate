@@ -194,6 +194,27 @@ class SendGateObserver:
                 return False
         return True
 
+    def has_pending_window(self, umo: str, sender_id: str) -> bool:
+        """该会话是否还有未释放的 root 窗口（门控仍在等待合并）。
+
+        AstrBot 4.30 起 follow-up 改为 steering。只有门控还没把 root 请求交给
+        模型时才需要拦住 steering，让新消息作为 follower 合并进同一个请求；
+        root 已释放后应放行，交给 steering 合并进当前轮次。
+        """
+
+        try:
+            umo = str(umo or "")
+            sender_id = str(sender_id or "")
+            if not umo or not sender_id:
+                return False
+            lane = self._lanes.get(f"{umo}|{sender_id}")
+            if lane is None or lane.root_seen_llm:
+                return False
+            window = self._int("send_gate_max_window_seconds", 20, 1)
+            return time.time() - lane.first_at <= window
+        except Exception:
+            return False
+
     # ------------------------------------------------------------------
     # 观察 / 执行入口
     # ------------------------------------------------------------------

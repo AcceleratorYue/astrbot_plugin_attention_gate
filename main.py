@@ -98,7 +98,7 @@ except ImportError:  # 兼容测试直接 import main 的场景
 decide_answers = decide_legacy
 
 PLUGIN_NAME = "astrbot_plugin_attention_gate"
-VERSION = "0.10.1"
+VERSION = "0.10.2"
 LOG = f"[{PLUGIN_NAME}]"
 
 DEFAULT_JEV_URL = "https://api.typesafe.ai/v1"
@@ -528,7 +528,7 @@ class AttentionGatePlugin(Star):
         # 先确保数据目录存在，trace 存储需要写入 SQLite。
         self._data_dir_path()
         self._traces()
-        install_guard()
+        install_guard(predicate=self._should_block_private_capture)
         try:
             self._web_api_routes = register_web_apis(
                 self.context,
@@ -2666,13 +2666,28 @@ class AttentionGatePlugin(Star):
             return False
         return True
 
-    @filter.event_message_type(filter.EventMessageType.PRIVATE_MESSAGE, priority=900000)
-    async def mark_private_followup_guard(self, event: AstrMessageEvent) -> None:
-        """私聊进入原生 follow-up capture 前先打标，交回发送门控。"""
+    def _should_block_private_capture(self, event: AstrMessageEvent) -> bool:
+        """门控窗口内阻止 follow-up 抢走私聊消息；窗口外放行。
 
-        if not event.is_private_chat():
-            return
-        if not should_mark_private_followup(
+        AstrBot 4.30 起 follow-up 改为 steering：门控还在等 root 释放时，
+        新消息必须交回门控合并；root 已释放进入生成后，放行 steering 让
+        追加消息合并进当前轮次（只回一条），而不是排成下一轮。
+        """
+
+        try:
+            if not event.is_private_chat():
+                return False
+        except Exception:
+            return False
+        pending = False
+        try:
+            pending = self._send_gate.has_pending_window(
+                str(getattr(event, "unified_msg_origin", "") or ""),
+                str(event.get_sender_id() or ""),
+            )
+        except Exception:
+            pending = False
+        return should_mark_private_followup(
             enabled=self._bool("enable", True),
             gate_mode=self._gate_mode(),
             send_gate_enable=self._bool("send_gate_enable", False),
@@ -2680,7 +2695,14 @@ class AttentionGatePlugin(Star):
             block_enabled=self._bool(
                 "send_gate_block_native_followup_private", True
             ),
-        ):
+            window_pending=pending,
+        )
+
+    @filter.event_message_type(filter.EventMessageType.PRIVATE_MESSAGE, priority=900000)
+    async def mark_private_followup_guard(self, event: AstrMessageEvent) -> None:
+        """私聊进入 follow-up 前按门控窗口决定是否阻止 steering。"""
+
+        if not self._should_block_private_capture(event):
             return
         event.set_extra(BLOCK_FOLLOWUP_EXTRA, True)
 
