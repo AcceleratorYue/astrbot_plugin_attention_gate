@@ -29,11 +29,12 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import inspect
-import logging
 import math
 import re
 import time
 from typing import Any, Callable
+
+from astrbot.api import logger
 
 try:  # pragma: no cover - 有 AstrBot 运行时一定可用
     from astrbot.api.web import json_response as _astrbot_json_response
@@ -42,7 +43,6 @@ except ImportError:  # 独立运行单元测试时的降级路径
     _astrbot_json_response = None
     _astrbot_request = None
 
-_LOGGER = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # 常量
@@ -108,7 +108,7 @@ def _safe_call(
     try:
         return func(*args, **kwargs)
     except Exception as exc:  # noqa: BLE001 - 只读接口不允许把异常抛出去
-        _LOGGER.debug("web_api 回调 %s 失败: %s", getattr(func, "__name__", func), exc)
+        logger.debug("web_api 回调 %s 失败: %s", getattr(func, "__name__", func), exc)
         return default
 
 
@@ -557,7 +557,7 @@ def _respond(payload: Any) -> Any:
     try:
         return _astrbot_json_response(payload)
     except Exception as exc:  # noqa: BLE001
-        _LOGGER.debug("web_api 响应序列化失败: %s", exc)
+        logger.debug("web_api 响应序列化失败: %s", exc)
         fallback = {"ok": False, "error": "响应序列化失败"}
         try:
             return _astrbot_json_response(fallback)
@@ -621,10 +621,10 @@ def register_web_apis(
     """
     base = "/" + _as_text(plugin_name).strip().strip("/")
     if base == "/":
-        _LOGGER.warning("web_api 注册失败：plugin_name 为空")
+        logger.warning("web_api 注册失败：plugin_name 为空")
         return 0
     if not callable(getattr(context, "register_web_api", None)):
-        _LOGGER.warning("web_api 注册失败：context 不支持 register_web_api")
+        logger.warning("web_api 注册失败：context 不支持 register_web_api")
         return 0
 
     def _resolve_store() -> Any:
@@ -781,7 +781,7 @@ def register_web_apis(
         try:
             context.register_web_api(route, handler, methods, desc)
         except Exception as exc:  # noqa: BLE001 - 单个路由失败不影响其它路由
-            _LOGGER.warning("web_api 路由注册失败 %s: %s", route, exc)
+            logger.warning("web_api 路由注册失败 %s: %s", route, exc)
             continue
         registered += 1
     return registered

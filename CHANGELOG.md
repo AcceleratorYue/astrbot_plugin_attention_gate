@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.11.1 (2026-12-04)
+修复插件 WebUI 后端的日志实现，改用 AstrBot 官方 logger。
+
+### 维护
+- `observability/web_api.py` 不再使用 Python 内置 `logging` 模块，改为 `from astrbot.api import logger`，全部 `_LOGGER` 调用替换为 `logger`。
+- 行为不变：trace 读取、导出、判断模型状态/保存/测试接口与返回结构均保持原样。
+- 新增回归测试，校验后端只使用 `astrbot.api` 的 logger，源码中不再出现 `import logging` / `logging.getLogger`。
+
 ## 0.11.0 (2026-12-04)
 新增 AstrBot 判断模型支持：可直接使用 AstrBot「提供商 → 判断模型」里配置的 Provider，也可继续使用插件自己的 Jev 服务。
 

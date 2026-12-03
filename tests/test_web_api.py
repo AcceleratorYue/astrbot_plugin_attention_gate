@@ -1,6 +1,6 @@
 """observability.web_api 的标准库单元测试。
 
-不启动 HTTP、不依赖 AstrBot 运行时：
+不启动 HTTP；除 ``astrbot.api.logger`` 外不依赖 AstrBot 运行时：
 
 - ``FakeContext`` 捕获 ``register_web_api(route, handler, methods, desc)``；
 - ``FakeStore`` 覆盖载荷构造与 query 解析；
@@ -26,7 +26,7 @@ from observability import web_api  # noqa: E402
 from observability.trace_store import TraceStore  # noqa: E402
 
 PLUGIN_NAME = "astrbot_plugin_attention_gate"
-VERSION = "0.10.0"
+VERSION = "0.11.1"
 
 
 def route_path(suffix: str) -> str:
@@ -835,6 +835,20 @@ class DecisionApiTest(unittest.IsolatedAsyncioTestCase):
             {"ok": True, "backend": "legacy"},
         )
         self.assertFalse(web_api.build_decision_payload(None)["ok"])
+
+
+class LoggerPolicyTests(unittest.TestCase):
+    def test_uses_astrbot_logger(self) -> None:
+        from astrbot.api import logger as astrbot_logger
+
+        self.assertIs(web_api.logger, astrbot_logger)
+        self.assertFalse(hasattr(web_api, "_LOGGER"))
+
+    def test_source_does_not_use_stdlib_logging(self) -> None:
+        source = (ROOT / "observability/web_api.py").read_text(encoding="utf-8")
+        self.assertNotIn("import logging", source)
+        self.assertNotIn("logging.getLogger", source)
+        self.assertIn("from astrbot.api import logger", source)
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@
 
 项目仓库：<https://github.com/AcceleratorYue/astrbot_plugin_attention_gate>
 
-AstrBot 的消息发送门控插件（v0.11.0）。它把“要不要主动接话”“什么时候真正发送”“发送前是否仍然成立”拆成三层，并可选记录完整判定链路。
+AstrBot 的消息发送门控插件（v0.11.1）。它把“要不要主动接话”“什么时候真正发送”“发送前是否仍然成立”拆成三层，并可选记录完整判定链路。
 
 ```text
 主动判定层（v0.10 语义策略）：
@@ -27,7 +27,7 @@ AstrBot 的消息发送门控插件（v0.11.0）。它把“要不要主动接�
 
 ## 兼容性：AstrBot 版本与插件版本
 
-> **AstrBot 4.30 及以上请使用 v0.10.2 及以上版本（含 v0.11.0）；AstrBot 4.29 及以下请使用 v0.10.1。**
+> **AstrBot 4.30 及以上请使用 v0.10.2 及以上版本（含 v0.11.x）；AstrBot 4.29 及以下请使用 v0.10.1。**
 
 AstrBot 4.30 重写了原生 follow-up 的实现：
 
@@ -41,7 +41,7 @@ AstrBot 4.30 重写了原生 follow-up 的实现：
 | AstrBot 版本 | 插件版本 | 私聊 follow-up 行为 |
 | --- | --- | --- |
 | ≤ 4.29 | v0.10.1 | 拦截旧式 capture，交回发送门控合并 |
-| ≥ 4.30 | v0.10.2 及以上（含 v0.11.0） | 门控窗口内拦截合并；生成期间交给 steering 合并进当前轮 |
+| ≥ 4.30 | v0.10.2 及以上（含 v0.11.x） | 门控窗口内拦截合并；生成期间交给 steering 合并进当前轮 |
 
 ---
 
@@ -590,7 +590,8 @@ precheck 的 LLM 二次重判（对生成期间的新消息重新调用模型判
 - 新增图片视觉（默认关闭）。
 - 版本号升到 `0.10.0`，`metadata.yaml` 同步；0.10.1 增加私聊 follow-up capture 保护；0.10.2 让该保护适配 AstrBot 4.30 steering（窗口内拦截、窗口外放行合并）。
 - 0.11.0 新增 `decision_backend` / `decision_provider_id`：可直接使用 AstrBot「判断模型」Provider，`auto` 未配置或调用失败时回退插件自己的 Jev 服务。
-- 版本与 AstrBot 对应：**0.10.1 仅适用于 AstrBot < 4.30**（元数据 `>=4.29,<4.30`）；**0.10.2 及以上（含 0.11.0）用于 AstrBot >= 4.30**（元数据 `>=4.30,<5`）。
+- 0.11.1 修复 WebUI 后端日志实现：改用 `astrbot.api` 的 `logger`，不再使用 Python 内置 `logging`。
+- 版本与 AstrBot 对应：**0.10.1 仅适用于 AstrBot < 4.30**（元数据 `>=4.29,<4.30`）；**0.10.2 及以上（含 0.11.x）用于 AstrBot >= 4.30**（元数据 `>=4.30,<5`）。
 
 ### 自动迁移规则
 
@@ -769,7 +770,7 @@ data/plugin_data/astrbot_plugin_attention_gate/send_gate_dryrun_YYYYMMDD.jsonl
 运行日志中的诊断：
 
 ```text
-[astrbot_plugin_attention_gate] v0.11.0 已加载 | mode=... | policy=...
+[astrbot_plugin_attention_gate] v0.11.1 已加载 | mode=... | policy=...
 [astrbot_plugin_attention_gate] 判断模型: backend=... | provider=... | AstrBot 可用判断模型: ...
 send_gate handoff
 send_gate model response
@@ -843,7 +844,7 @@ AstrBot 判断模型的问题/答案转换与后端回退。
 版本：
 
 ```text
-v0.11.0
+v0.11.1
 ```
 
 ---
