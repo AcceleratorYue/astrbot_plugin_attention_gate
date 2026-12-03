@@ -103,6 +103,23 @@
     "default": 12000,
     "hint": "超过后自动裁剪最近对话/未回复/批次，避免上游 422 输入过长"
   },
+  "decision_backend": {
+    "description": "【判断模型】判断后端",
+    "type": "string",
+    "options": [
+      "auto",
+      "astrbot",
+      "legacy"
+    ],
+    "default": "auto",
+    "hint": "auto：优先使用 AstrBot 判断模型，未配置或调用失败时回退下方 Jev 服务；astrbot：只用 AstrBot 判断模型；legacy：只用下方 Jev 服务"
+  },
+  "decision_provider_id": {
+    "description": "【判断模型】AstrBot 判断模型 Provider ID",
+    "type": "string",
+    "default": "",
+    "hint": "填写 AstrBot「提供商 → 判断模型」中已启用 Provider 的 ID；留空使用 AstrBot 当前默认判断模型。decision_backend=legacy 时忽略"
+  },
   "persona": {
     "description": "【人格与话题】人格描述（发给 Jev）",
     "type": "text",

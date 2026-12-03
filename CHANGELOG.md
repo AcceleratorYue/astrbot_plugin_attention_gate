@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.11.0 (2026-12-04)
+新增 AstrBot 判断模型支持：可直接使用 AstrBot「提供商 → 判断模型」里配置的 Provider，也可继续使用插件自己的 Jev 服务。
+
+### 判断模型
+- 新增 `decision_backend`：`auto`（默认）/ `astrbot` / `legacy`。`auto` 有可用 AstrBot 判断模型时优先使用，未配置或调用失败时回退到 `jev_provider_url` 的 Jev 服务；`astrbot` 只使用 AstrBot 判断模型，失败直接 pass（静默）；`legacy` 保持原有行为。
+- 新增 `decision_provider_id`：AstrBot 判断模型 Provider ID；留空使用 AstrBot 当前默认判断模型。
+- 插件问题（`noul` / `score` / `choice`）与 AstrBot 的 `DecisionBooleanQuestion` / `DecisionScoreQuestion` / `DecisionChoiceQuestion` 互转，答案再转回现有 `answers` 结构；主动判定、完整性判断、revalidate 等调用点无需改动。
+- `state_as_text` 同样作用于判断模型：`true` 发送 JSON 文本，`false` 发送结构化对象。
+- 启动日志打印判断后端与 AstrBot 里已启用的判断模型 ID，便于填写 `decision_provider_id`。
+- README 补充 `system_one_decision` / `openai_decision` 的 `api_base` 拼接规则，具体以所用服务商文档和适配器行为为准。
+- 新增单测：问题/答案转换、后端选择、`auto` 回退、`astrbot` fail closed、schema 字段。
+
 ## 0.10.2 (2026-12-04)
 适配 AstrBot 4.30 的 follow-up steering，修复私聊连发消息不再合并、每条消息各回一条的问题。
 

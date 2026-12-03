@@ -8,9 +8,11 @@ desc: >-
   重复目标，最终只释放一次原请求。可把目标图片摘要注入判定，将判定链路写入
   默认脱敏的 SQLite trace（默认开启、3 天保留）并通过只读 WebUI 查看；群聊普通
   跟进由消息事件缓冲合并；私聊在门控窗口内阻止框架 follow-up 抢在门控前消费消息，
-  窗口外交给 AstrBot steering 合并进当前轮。本版用于 AstrBot 4.30 及以上；
-  AstrBot 4.29 及以下请使用 0.10.1。不依赖其它发送门控插件的目录、状态或模型。
-version: 0.10.2
+  窗口外交给 AstrBot steering 合并进当前轮。可选用 AstrBot「判断模型」Provider
+  （system_one_decision / openai_decision）替代插件内的 Jev 地址、Key 和模型。
+  本版用于 AstrBot 4.30 及以上；AstrBot 4.29 及以下请使用 0.10.1。
+  不依赖其它发送门控插件的目录、状态或模型。
+version: 0.11.0
 author: AcceleratorYue
 repo: https://github.com/AcceleratorYue/astrbot_plugin_attention_gate
 social_link: https://github.com/AcceleratorYue

@@ -35,6 +35,24 @@ from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.message_components import At, Image, Plain, Reply
 from astrbot.api.provider import ProviderRequest
+
+try:  # AstrBot 4.30+ 判断模型公开接口
+    from astrbot.api.provider import (
+        DecisionBooleanAnswer,
+        DecisionBooleanQuestion,
+        DecisionChoiceAnswer,
+        DecisionChoiceQuestion,
+        DecisionProvider,
+        DecisionScoreAnswer,
+        DecisionScoreQuestion,
+    )
+
+    DECISION_API_AVAILABLE = True
+except Exception:  # pragma: no cover - AstrBot < 4.30
+    DecisionBooleanAnswer = DecisionBooleanQuestion = None  # type: ignore[assignment]
+    DecisionChoiceAnswer = DecisionChoiceQuestion = None  # type: ignore[assignment]
+    DecisionProvider = DecisionScoreAnswer = DecisionScoreQuestion = None  # type: ignore[assignment]
+    DECISION_API_AVAILABLE = False
 from astrbot.api.star import Context, Star, StarTools
 
 try:  # 包内加载
@@ -98,7 +116,7 @@ except ImportError:  # 兼容测试直接 import main 的场景
 decide_answers = decide_legacy
 
 PLUGIN_NAME = "astrbot_plugin_attention_gate"
-VERSION = "0.10.2"
+VERSION = "0.11.0"
 LOG = f"[{PLUGIN_NAME}]"
 
 DEFAULT_JEV_URL = "https://api.typesafe.ai/v1"
@@ -482,6 +500,96 @@ def extract_nouls(answers: dict[str, Any]) -> tuple[dict[str, float], float | No
     return nouls, score
 
 
+def to_decision_questions(questions: dict[str, Any]) -> dict[str, Any]:
+    """把插件 Jev questions 转成 AstrBot 判断模型的问题对象。
+
+    返回的 key 与输入完全一致，调用方按原 head 取答案。无法转换的题
+    （缺少指令、criteria 不合法）会跳过并写 debug 日志，避免整次判断失败。
+    """
+
+    if not DECISION_API_AVAILABLE:
+        raise RuntimeError("当前 AstrBot 版本不支持判断模型接口")
+    converted: dict[str, Any] = {}
+    for head, item in (questions or {}).items():
+        if not isinstance(item, dict):
+            continue
+        instructions = str(item.get("instructions") or "").strip()
+        if not instructions:
+            continue
+        qtype = str(item.get("type") or "").strip()
+        if qtype == "noul":
+            criteria: dict[str, str] | None = None
+            raw_criteria = item.get("criteria")
+            if isinstance(raw_criteria, dict):
+                clean = {
+                    str(key): str(value).strip()
+                    for key, value in raw_criteria.items()
+                    if str(key) in {"true", "false"} and str(value).strip()
+                }
+                criteria = clean or None
+            converted[str(head)] = DecisionBooleanQuestion(
+                instructions, criteria=criteria
+            )
+        elif qtype == "score":
+            raw_levels = item.get("criteria")
+            if not isinstance(raw_levels, list):
+                continue
+            levels = [
+                str(level).strip() for level in raw_levels if str(level).strip()
+            ]
+            if len(levels) < 2:
+                continue
+            converted[str(head)] = DecisionScoreQuestion(
+                instructions, criteria=levels
+            )
+        elif qtype == "choice":
+            raw_options = item.get("criteria")
+            if not isinstance(raw_options, dict) or len(raw_options) < 2:
+                continue
+            options = {str(key): str(value) for key, value in raw_options.items()}
+            converted[str(head)] = DecisionChoiceQuestion(
+                instructions, criteria=options
+            )
+        else:
+            logger.debug("%s 跳过不支持的判断题型: %s(%s)", LOG, head, qtype)
+    return converted
+
+
+def decision_answers_to_payload(answers: Any) -> dict[str, dict[str, Any]]:
+    """把 AstrBot 判断模型的答案转回插件现有的 answers 结构。"""
+
+    payload: dict[str, dict[str, Any]] = {}
+    if not DECISION_API_AVAILABLE or not hasattr(answers, "items"):
+        return payload
+    try:
+        items = list(answers.items())
+    except Exception:  # noqa: BLE001
+        return payload
+    for head, answer in items:
+        if isinstance(answer, DecisionBooleanAnswer):
+            payload[str(head)] = {
+                "type": "noul",
+                "noul": float(answer.probability),
+            }
+        elif isinstance(answer, DecisionScoreAnswer):
+            payload[str(head)] = {
+                "type": "score",
+                "score": float(answer.score),
+                "legend": dict(answer.legend or {}),
+                "probabilities": dict(answer.probabilities or {}),
+                "confidence": float(answer.confidence),
+            }
+        elif isinstance(answer, DecisionChoiceAnswer):
+            payload[str(head)] = {
+                "type": "choice",
+                "choice": str(answer.choice),
+                "probability": float(answer.probability),
+                "probabilities": dict(answer.probabilities or {}),
+                "confidence": float(answer.confidence),
+            }
+    return payload
+
+
 class AttentionGatePlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig | None = None) -> None:
         super().__init__(context)
@@ -529,6 +637,13 @@ class AttentionGatePlugin(Star):
         self._data_dir_path()
         self._traces()
         install_guard(predicate=self._should_block_private_capture)
+        logger.info(
+            "%s 判断模型: backend=%s | provider=%s | AstrBot 可用判断模型: %s",
+            LOG,
+            self._decision_backend(),
+            str(self._cfg("decision_provider_id", "") or "(AstrBot 默认)"),
+            ",".join(self._available_decision_providers()) or "(未配置)",
+        )
         try:
             self._web_api_routes = register_web_apis(
                 self.context,
@@ -1296,7 +1411,101 @@ class AttentionGatePlugin(Star):
                 raise
         raise RuntimeError(f"Jev 请求失败: {last_error}")
 
+    def _decision_backend(self) -> str:
+        raw = str(self._cfg("decision_backend", "auto") or "auto").strip().lower()
+        return raw if raw in {"auto", "astrbot", "legacy"} else "auto"
+
+    def _available_decision_providers(self) -> list[str]:
+        """列出 AstrBot 里已启用的判断模型 Provider ID，便于配置和排查。"""
+
+        context = getattr(self, "context", None)
+        manager = getattr(context, "provider_manager", None)
+        configs = getattr(manager, "providers_config", None) or []
+        ids: list[str] = []
+        for item in configs:
+            if not isinstance(item, dict):
+                continue
+            if str(item.get("provider_type") or "") != "decision":
+                continue
+            if item.get("enable", True) is False:
+                continue
+            provider_id = str(item.get("id") or "").strip()
+            if provider_id:
+                ids.append(provider_id)
+        return ids
+
+    async def _astrbot_decision_available(self) -> bool:
+        if not DECISION_API_AVAILABLE:
+            return False
+        context = getattr(self, "context", None)
+        manager = getattr(context, "provider_manager", None)
+        if manager is None:
+            return False
+        configured = str(self._cfg("decision_provider_id", "") or "").strip()
+        try:
+            if configured:
+                provider = await manager.get_provider_by_id(configured)
+                return isinstance(provider, DecisionProvider)
+            return bool(getattr(manager, "decision_provider_insts", None))
+        except Exception:  # noqa: BLE001
+            return False
+
+    async def _call_astrbot_decision(
+        self,
+        state: dict[str, Any],
+        questions: dict[str, Any],
+        *,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
+        service = getattr(getattr(self, "context", None), "decision", None)
+        if service is None:
+            raise RuntimeError("AstrBot 判断模型服务不可用")
+        converted = to_decision_questions(questions)
+        if not converted:
+            raise ValueError("没有可发送给判断模型的问题")
+        provider_id = str(self._cfg("decision_provider_id", "") or "").strip() or None
+        state_payload: Any = state
+        if self._bool("state_as_text", True):
+            state_payload = json.dumps(state, ensure_ascii=False, indent=2)
+        configured = max(0.2, _as_float(self._cfg("jev_timeout_seconds", 8.0), 8.0))
+        effective = configured
+        if timeout is not None:
+            effective = min(configured, max(0.2, float(timeout) - 0.05))
+        answers = await asyncio.wait_for(
+            service.ask(converted, state_payload, provider_id=provider_id),
+            timeout=max(0.3, effective),
+        )
+        return {"answers": decision_answers_to_payload(answers)}
+
     async def _call_jev(
+        self,
+        state: dict[str, Any],
+        questions: dict[str, Any],
+        *,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
+        """按 decision_backend 选择 AstrBot 判断模型或旧 Jev 服务。"""
+
+        backend = self._decision_backend()
+        if backend != "legacy":
+            if await self._astrbot_decision_available():
+                try:
+                    return await self._call_astrbot_decision(
+                        state, questions, timeout=timeout
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    if backend == "astrbot":
+                        raise
+                    logger.warning(
+                        "%s AstrBot 判断模型调用失败，回退 Jev 服务: %s", LOG, exc
+                    )
+            elif backend == "astrbot":
+                raise RuntimeError("AstrBot 未配置可用的判断模型 Provider")
+            else:
+                logger.debug("%s 未配置 AstrBot 判断模型，使用 Jev 服务", LOG)
+        return await self._call_legacy_jev(state, questions, timeout=timeout)
+
+    async def _call_legacy_jev(
         self,
         state: dict[str, Any],
         questions: dict[str, Any],

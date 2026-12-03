@@ -2,7 +2,7 @@
 
 项目仓库：<https://github.com/AcceleratorYue/astrbot_plugin_attention_gate>
 
-AstrBot 的消息发送门控插件（v0.10.2）。它把“要不要主动接话”“什么时候真正发送”“发送前是否仍然成立”拆成三层，并可选记录完整判定链路。
+AstrBot 的消息发送门控插件（v0.11.0）。它把“要不要主动接话”“什么时候真正发送”“发送前是否仍然成立”拆成三层，并可选记录完整判定链路。
 
 ```text
 主动判定层（v0.10 语义策略）：
@@ -27,7 +27,7 @@ AstrBot 的消息发送门控插件（v0.10.2）。它把“要不要主动接�
 
 ## 兼容性：AstrBot 版本与插件版本
 
-> **AstrBot 4.30 及以上请使用 v0.10.2；AstrBot 4.29 及以下请使用 v0.10.1。**
+> **AstrBot 4.30 及以上请使用 v0.10.2 及以上版本（含 v0.11.0）；AstrBot 4.29 及以下请使用 v0.10.1。**
 
 AstrBot 4.30 重写了原生 follow-up 的实现：
 
@@ -36,12 +36,12 @@ AstrBot 4.30 重写了原生 follow-up 的实现：
 
 因此 **v0.10.1 的私聊防抖 / follow-up 拦截只在 AstrBot < 4.30 有效**。它按旧 capture 语义拦截所有私聊追加消息；在 4.30+ 上会把消息全部挡在 steering 之外，导致连发消息只能排成下一轮、逐条回复。
 
-**AstrBot 4.30 及以上请使用 v0.10.2 的新逻辑**：只有发送门控窗口还有未释放的 root 时才拦截并合并；root 释放、模型开始生成后放行 steering，把追加消息合并进当前轮次，只回一条。
+**AstrBot 4.30 及以上请使用 v0.10.2 及以上版本的新逻辑**：只有发送门控窗口还有未释放的 root 时才拦截并合并；root 释放、模型开始生成后放行 steering，把追加消息合并进当前轮次，只回一条。
 
 | AstrBot 版本 | 插件版本 | 私聊 follow-up 行为 |
 | --- | --- | --- |
 | ≤ 4.29 | v0.10.1 | 拦截旧式 capture，交回发送门控合并 |
-| ≥ 4.30 | v0.10.2 | 门控窗口内拦截合并；生成期间交给 steering 合并进当前轮 |
+| ≥ 4.30 | v0.10.2 及以上（含 v0.11.0） | 门控窗口内拦截合并；生成期间交给 steering 合并进当前轮 |
 
 ---
 
@@ -143,11 +143,11 @@ AstrBot/data/plugins/astrbot_plugin_attention_gate
 ### 运行环境
 
 ```text
-AstrBot >=4.29,<5
+AstrBot >=4.30,<5（4.29 及以下请使用 v0.10.1）
 平台适配器：aiocqhttp（OneBot v11）
 ```
 
-插件使用 AstrBot 的 `on_waiting_llm_request`、`on_llm_request`、`on_decorating_result`、`on_llm_response`、`after_message_sent` 等生命周期钩子；需要 AstrBot 4.29 及以上版本。
+插件使用 AstrBot 的 `on_waiting_llm_request`、`on_llm_request`、`on_decorating_result`、`on_llm_response`、`after_message_sent` 等生命周期钩子；需要 AstrBot 4.30 及以上版本；AstrBot 4.29 及以下请使用 v0.10.1。
 
 WebUI 页面依赖 AstrBot 的插件页面 bridge 与 Web API 注册能力。运行环境不支持时页面/接口不可用，插件本体仍正常工作（不影响判定与发送门控）。
 
@@ -155,6 +155,7 @@ WebUI 页面依赖 AstrBot 的插件页面 bridge 与 Web API 注册能力。运
 
 - **Jev 服务**：默认地址 `https://api.typesafe.ai/v1`，默认模型 `jev-latest`。也可以填写自托管服务、兼容中转服务或其它 Jev 部署；地址可填根地址、`/v1/systemone` 或 `/v1/decision`。
 - **ONNX（可选）**：`onnxruntime`、`transformers`、`numpy`，由 `requirements.txt` 自动安装。
+- **判断模型（可选）**：可复用 AstrBot「提供商 → 判断模型」中的 Provider（`system_one_decision` / `openai_decision`），无需在插件里重复配置 Jev 地址、Key 和模型。
 - **视觉模型（可选）**：复用 AstrBot 已注册的多模态 Provider，不新增 Python 依赖。
 - **trace（可选）**：使用 Python 标准库 `sqlite3`，不新增依赖。
 - **模型（可选）**：句尾节奏模型不随插件打包，首次启用时自动下载到插件数据目录；来源见“ONNX 模型”一节。
@@ -184,6 +185,7 @@ WebUI 页面依赖 AstrBot 的插件页面 bridge 与 Web API 注册能力。运
 {
   "gate_mode": "enforce",
   "decision_policy": "balanced",
+  "decision_backend": "auto",
   "send_gate_enable": true,
   "send_gate_enforce_groups": [],
   "send_gate_enforce_private": true,
@@ -286,6 +288,42 @@ WebUI 页面依赖 AstrBot 的插件页面 bridge 与 Web API 注册能力。运
 ### Jev 超时
 
 `jev_timeout_seconds` 默认 8 秒，小于发送窗口的 20 秒。发送窗口内的 Jev 请求还会按当前剩余时间进一步收紧；不会出现“配置 25 秒、窗口只剩 0.01 秒”的必然取消。
+
+### 判断模型（AstrBot Provider）
+
+除了插件自己的 Jev 地址、Key 和模型，也可以直接用 AstrBot「提供商 → 判断模型」里配置的 Provider：
+
+```json
+{
+  "decision_backend": "auto",
+  "decision_provider_id": ""
+}
+```
+
+| 字段 | 含义 |
+|---|---|
+| `decision_backend` | `auto`（默认）：有可用 AstrBot 判断模型时使用它，未配置或调用失败时回退到 `jev_provider_url` 的 Jev 服务；`astrbot`：只使用 AstrBot 判断模型，失败直接 pass；`legacy`：只使用插件自己的 Jev 服务 |
+| `decision_provider_id` | AstrBot 判断模型 Provider 的 ID；留空使用 AstrBot 当前默认判断模型。`decision_backend=legacy` 时忽略 |
+
+在 AstrBot 里新建判断模型时，按所用服务的协议选择适配器：
+
+- `system_one_decision`：System One / Jev 协议，适合提供 `state` + `questions` 判定的服务；
+- `openai_decision`：OpenAI Decisions API，适合 `/decisions` 风格的服务。
+
+**`api_base` 的填法**（以适配器的拼接规则和所用服务商文档为准）：
+
+- `system_one_decision`：填服务根地址时，适配器会在其后补 `/systemone`；如果服务只暴露一个完整的判定路径（例如以 `/v1/decision` 结尾），把 `api_base` 填成该完整路径并**保留结尾 `/`**，适配器会按原样使用、不再拼接。模型 ID 按服务商文档填写。
+- `openai_decision`：填服务根地址即可，适配器会在其后补 `/decisions`。
+
+`state_as_text` 同样作用于判断模型：`true` 时把 state 序列化成 JSON 文本发送，`false` 时直接发送结构化对象。
+
+启动日志会打印当前判断后端和 AstrBot 里已启用的判断模型 ID，便于填写 `decision_provider_id`：
+
+```text
+[astrbot_plugin_attention_gate] 判断模型: backend=auto | provider=(AstrBot 默认) | AstrBot 可用判断模型: xxx,yyy
+```
+
+`decision_backend=auto` 下 AstrBot 判断模型调用失败会回退到 Jev 服务；`astrbot` 模式下失败按现有逻辑直接 pass（静默），不会回退。
 
 ### ONNX 模型
 
@@ -444,7 +482,7 @@ poke：真实窗口
 AstrBot 4.29 会在 `OnWaitingLLMRequest` 之前 capture 同发送者消息；4.30 起改为 runtime steering：新消息会打断当前生成并在同一轮里重新请求模型。被消费的消息都不会产生独立 LLM 请求，因此不会经过 send_gate。
 
 处理方式：
-- **私聊**：`send_gate_enforce_private=true` 且 `send_gate_block_native_followup_private=true` 时，只在发送门控还有未释放的 root 窗口时拦截——消息交回 `OnWaitingLLMRequestEvent`，由门控合并进同一个请求。root 一旦释放、模型开始生成就放行，交给框架 steering 把追加消息合并进当前轮次（只回一条），避免排成下一轮。`gate_mode=shadow` 或私聊门控关闭时不拦截，保持框架默认行为；包装幂等，没有标记时完全走原逻辑。该「按窗口判定」是 **v0.10.2** 起的行为；**v0.10.1 不区分窗口，直接拦截所有私聊 follow-up，因此只适用于 AstrBot < 4.30**，4.30+ 请升级到 v0.10.2。
+- **私聊**：`send_gate_enforce_private=true` 且 `send_gate_block_native_followup_private=true` 时，只在发送门控还有未释放的 root 窗口时拦截——消息交回 `OnWaitingLLMRequestEvent`，由门控合并进同一个请求。root 一旦释放、模型开始生成就放行，交给框架 steering 把追加消息合并进当前轮次（只回一条），避免排成下一轮。`gate_mode=shadow` 或私聊门控关闭时不拦截，保持框架默认行为；包装幂等，没有标记时完全走原逻辑。该「按窗口判定」是 **v0.10.2** 起的行为；**v0.10.1 不区分窗口，直接拦截所有私聊 follow-up，因此只适用于 AstrBot < 4.30**，4.30+ 请升级到 v0.10.2 及以上版本。
 - **群聊**：未产生独立 LLM 请求的普通跟进仍由本插件的群消息缓冲覆盖；同发送者在 Agent 运行中的 capture 暂不强制拦截，避免破坏群聊并发生态。
 
 ### 群聊与私聊
@@ -537,7 +575,7 @@ precheck 的 LLM 二次重判（对生成期间的新消息重新调用模型判
 
 ---
 
-## 七、升级到 0.10 / 旧配置迁移
+## 七、升级与旧配置迁移
 
 ### 版本变化
 
@@ -547,7 +585,8 @@ precheck 的 LLM 二次重判（对生成期间的新消息重新调用模型判
 - 新增 SQLite trace（默认开启，3 天保留、默认脱敏）和只读 WebUI。
 - 新增图片视觉（默认关闭）。
 - 版本号升到 `0.10.0`，`metadata.yaml` 同步；0.10.1 增加私聊 follow-up capture 保护；0.10.2 让该保护适配 AstrBot 4.30 steering（窗口内拦截、窗口外放行合并）。
-- 版本与 AstrBot 对应：**0.10.1 仅适用于 AstrBot < 4.30**（元数据 `>=4.29,<4.30`）；**0.10.2 用于 AstrBot >= 4.30**（元数据 `>=4.30,<5`）。
+- 0.11.0 新增 `decision_backend` / `decision_provider_id`：可直接使用 AstrBot「判断模型」Provider，`auto` 未配置或调用失败时回退插件自己的 Jev 服务。
+- 版本与 AstrBot 对应：**0.10.1 仅适用于 AstrBot < 4.30**（元数据 `>=4.29,<4.30`）；**0.10.2 及以上（含 0.11.0）用于 AstrBot >= 4.30**（元数据 `>=4.30,<5`）。
 
 ### 自动迁移规则
 
@@ -722,7 +761,8 @@ data/plugin_data/astrbot_plugin_attention_gate/send_gate_dryrun_YYYYMMDD.jsonl
 运行日志中的诊断：
 
 ```text
-[astrbot_plugin_attention_gate] v0.10.2 已加载 | mode=... | policy=...
+[astrbot_plugin_attention_gate] v0.11.0 已加载 | mode=... | policy=...
+[astrbot_plugin_attention_gate] 判断模型: backend=... | provider=... | AstrBot 可用判断模型: ...
 send_gate handoff
 send_gate model response
 shadow would act: ...
@@ -749,7 +789,7 @@ shadow would act: ...
 
 ## 十一、已知限制
 
-- Jev 请求失败/超时/限流时，主动判定直接 pass；
+- Jev / AstrBot 判断模型请求失败、超时或限流时，主动判定直接 pass；`decision_backend=auto` 会先回退到 Jev 服务，仍失败才 pass，`astrbot` 模式不回退；
 - Jev 完整性失败时按时间窗口释放，不永久阻塞普通聊天；
 - 主动候选决策失败时拦截并回滚冷却，不会无决策放行；
 - `send_gate_max_wait_seconds` 与 `max_window` 取更小值作为等待上限；主动候选决策宽限另计，最长可能多出 `send_gate_late_decision_grace_seconds`；
@@ -766,6 +806,7 @@ shadow would act: ...
 - 群聊中同发送者的原生 follow-up capture 仍可能在 `OnWaitingLLMRequest` 之前消费消息；私聊在门控窗口内由 `send_gate_block_native_followup_private` 阻止，窗口外交给 AstrBot steering 合并进当前轮；
 - 图片仍作为附件和合并内容交给主模型；视觉摘要只注入 Jev state，不改变原始请求的图片；
 - 重启 AstrBot 后内存缓冲、窗口状态、视觉摘要缓存会清空；
+- 插件配置暂不提供判断模型下拉选择：AstrBot 4.30.x 的插件配置只支持 chat / STT / TTS 的 Provider 选择器，判断模型需要填写 Provider ID（启动日志会列出当前可用的判断模型 ID）；ID 填错时 `auto` 回退 Jev，`astrbot` 模式直接 pass；
 - 不依赖 `astrbot_plugin_debounce`，也不与其共享目录；同一群只保留一个回复闸门。
 
 ---
@@ -787,13 +828,14 @@ python -m unittest discover -s tests -v
 只读 Web API 与导出脱敏、图片视觉（缓存/超时/失败策略/并发上限）、
 请求分类、配置契约、Jev state 裁剪、root/follower 合并、
 主动候选共享决策、晚到 root 恢复、late decision、
-取消/超时冷却回滚、revalidate、ONNX 模型来源与自动下载。
+取消/超时冷却回滚、revalidate、ONNX 模型来源与自动下载、
+AstrBot 判断模型的问题/答案转换与后端回退。
 ```
 
 版本：
 
 ```text
-v0.10.2
+v0.11.0
 ```
 
 ---
