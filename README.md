@@ -25,6 +25,26 @@ AstrBot 的消息发送门控插件（v0.10.2）。它把“要不要主动接�
 
 ---
 
+## 兼容性：AstrBot 版本与插件版本
+
+> **AstrBot 4.30 及以上请使用 v0.10.2；AstrBot 4.29 及以下请使用 v0.10.1。**
+
+AstrBot 4.30 重写了原生 follow-up 的实现：
+
+- **4.29 及以下**：`try_capture_follow_up(event)` 是单参，Agent runner 运行中会把同一发送者的新消息 capture 进当前轮次；
+- **4.30 及以上**：改为 runtime steering，`try_capture_follow_up(event, turn)` 两参，新消息会打断当前生成并在同一轮里重新请求模型。
+
+因此 **v0.10.1 的私聊防抖 / follow-up 拦截只在 AstrBot < 4.30 有效**。它按旧 capture 语义拦截所有私聊追加消息；在 4.30+ 上会把消息全部挡在 steering 之外，导致连发消息只能排成下一轮、逐条回复。
+
+**AstrBot 4.30 及以上请使用 v0.10.2 的新逻辑**：只有发送门控窗口还有未释放的 root 时才拦截并合并；root 释放、模型开始生成后放行 steering，把追加消息合并进当前轮次，只回一条。
+
+| AstrBot 版本 | 插件版本 | 私聊 follow-up 行为 |
+| --- | --- | --- |
+| ≤ 4.29 | v0.10.1 | 拦截旧式 capture，交回发送门控合并 |
+| ≥ 4.30 | v0.10.2 | 门控窗口内拦截合并；生成期间交给 steering 合并进当前轮 |
+
+---
+
 ## 一、功能
 
 ```text
@@ -209,7 +229,7 @@ WebUI 页面依赖 AstrBot 的插件页面 bridge 与 Web API 注册能力。运
 | `send_gate_enable` | 启用统一消息发送门控（默认 `false`）。`gate_mode` 决定它真实执行（enforce）、只观察（shadow）还是关闭（off） |
 | `send_gate_enforce_groups` | enforce 生效群，空=全部 |
 | `send_gate_enforce_private` | enforce 处理私聊 |
-| `send_gate_block_native_followup_private` | 门控窗口内阻止 AstrBot follow-up / steering 抢走私聊消息，默认 `true`；root 释放后放行 steering 合并进当前轮 |
+| `send_gate_block_native_followup_private` | 门控窗口内阻止 AstrBot follow-up / steering 抢走私聊消息，默认 `true`；root 释放后放行 steering 合并进当前轮（v0.10.2+；v0.10.1 仅在 AstrBot < 4.30 有效） |
 | `send_gate_enabled_groups` | shadow 观察范围群，空=全部 |
 | `send_gate_observe_private` | shadow 观察私聊请求，默认 `true` |
 | `send_gate_min_wait_seconds` | 最后一条消息后的最短安静时间 |
@@ -424,7 +444,7 @@ poke：真实窗口
 AstrBot 4.29 会在 `OnWaitingLLMRequest` 之前 capture 同发送者消息；4.30 起改为 runtime steering：新消息会打断当前生成并在同一轮里重新请求模型。被消费的消息都不会产生独立 LLM 请求，因此不会经过 send_gate。
 
 处理方式：
-- **私聊**：`send_gate_enforce_private=true` 且 `send_gate_block_native_followup_private=true` 时，只在发送门控还有未释放的 root 窗口时拦截——消息交回 `OnWaitingLLMRequestEvent`，由门控合并进同一个请求。root 一旦释放、模型开始生成就放行，交给框架 steering 把追加消息合并进当前轮次（只回一条），避免排成下一轮。`gate_mode=shadow` 或私聊门控关闭时不拦截，保持框架默认行为；包装幂等，没有标记时完全走原逻辑。
+- **私聊**：`send_gate_enforce_private=true` 且 `send_gate_block_native_followup_private=true` 时，只在发送门控还有未释放的 root 窗口时拦截——消息交回 `OnWaitingLLMRequestEvent`，由门控合并进同一个请求。root 一旦释放、模型开始生成就放行，交给框架 steering 把追加消息合并进当前轮次（只回一条），避免排成下一轮。`gate_mode=shadow` 或私聊门控关闭时不拦截，保持框架默认行为；包装幂等，没有标记时完全走原逻辑。该「按窗口判定」是 **v0.10.2** 起的行为；**v0.10.1 不区分窗口，直接拦截所有私聊 follow-up，因此只适用于 AstrBot < 4.30**，4.30+ 请升级到 v0.10.2。
 - **群聊**：未产生独立 LLM 请求的普通跟进仍由本插件的群消息缓冲覆盖；同发送者在 Agent 运行中的 capture 暂不强制拦截，避免破坏群聊并发生态。
 
 ### 群聊与私聊
@@ -527,6 +547,7 @@ precheck 的 LLM 二次重判（对生成期间的新消息重新调用模型判
 - 新增 SQLite trace（默认开启，3 天保留、默认脱敏）和只读 WebUI。
 - 新增图片视觉（默认关闭）。
 - 版本号升到 `0.10.0`，`metadata.yaml` 同步；0.10.1 增加私聊 follow-up capture 保护；0.10.2 让该保护适配 AstrBot 4.30 steering（窗口内拦截、窗口外放行合并）。
+- 版本与 AstrBot 对应：**0.10.1 仅适用于 AstrBot < 4.30**（元数据 `>=4.29,<4.30`）；**0.10.2 用于 AstrBot >= 4.30**（元数据 `>=4.30,<5`）。
 
 ### 自动迁移规则
 
