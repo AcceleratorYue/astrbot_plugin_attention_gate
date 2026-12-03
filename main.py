@@ -534,14 +534,10 @@ def to_decision_questions(questions: dict[str, Any]) -> dict[str, Any]:
             raw_levels = item.get("criteria")
             if not isinstance(raw_levels, list):
                 continue
-            levels = [
-                str(level).strip() for level in raw_levels if str(level).strip()
-            ]
+            levels = [str(level).strip() for level in raw_levels if str(level).strip()]
             if len(levels) < 2:
                 continue
-            converted[str(head)] = DecisionScoreQuestion(
-                instructions, criteria=levels
-            )
+            converted[str(head)] = DecisionScoreQuestion(instructions, criteria=levels)
         elif qtype == "choice":
             raw_options = item.get("criteria")
             if not isinstance(raw_options, dict) or len(raw_options) < 2:
@@ -653,6 +649,9 @@ class AttentionGatePlugin(Star):
                 mode_getter=self._gate_mode,
                 config_getter=self._cfg,
                 stats_getter=lambda: self._send_gate.stats(),
+                decision_getter=self._decision_ui_state,
+                decision_setter=self._save_decision_ui_settings,
+                decision_tester=self._test_decision_provider_ui,
             )
         except Exception as exc:  # noqa: BLE001
             logger.debug("%s 注册 WebUI API 失败: %s", LOG, exc)
@@ -1344,20 +1343,35 @@ class AttentionGatePlugin(Star):
         state: dict[str, Any],
         questions: dict[str, Any],
         timeout: float = 30.0,
+        *,
+        endpoint: str | None = None,
+        model: str | None = None,
+        api_key: str | None = None,
+        proxy: str | None = None,
+        extra_headers: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        url = self._endpoint_url()
+        """发送 SystemOne/Decision 原生请求。
+
+        ``endpoint`` / ``model`` / ``api_key`` / ``proxy`` / ``extra_headers``
+        用于直接复用 AstrBot 判断 Provider 的连接配置；留空时读取插件自身
+        的 Jev 配置。
+        """
+
+        url = endpoint or self._endpoint_url()
         if not url:
             raise RuntimeError("Jev 服务地址为空")
-        api_key = str(self._cfg("api_key", "") or "").strip()
+        if api_key is None:
+            api_key = str(self._cfg("api_key", "") or "").strip()
         # SystemOne/Decision 接口均接受文本 state；默认转成 JSON 文本兼容性最好。
         state_payload: Any = state
         if self._bool("state_as_text", True):
             state_payload = json.dumps(state, ensure_ascii=False, indent=2)
+        request_model = model or str(
+            self._cfg("model", DEFAULT_JEV_MODEL) or DEFAULT_JEV_MODEL
+        )
         body = json.dumps(
             {
-                "model": str(
-                    self._cfg("model", DEFAULT_JEV_MODEL) or DEFAULT_JEV_MODEL
-                ),
+                "model": request_model,
                 "state": state_payload,
                 "questions": questions,
             },
@@ -1367,9 +1381,20 @@ class AttentionGatePlugin(Star):
             "Content-Type": "application/json",
             "User-Agent": f"astrbot-plugin-attention-gate/{VERSION}",
         }
+        if isinstance(extra_headers, dict):
+            for header_key, header_value in extra_headers.items():
+                if not str(header_key).strip() or header_value is None:
+                    continue
+                headers[str(header_key)] = str(header_value)
         # 只有配置了 key 才发送 Authorization；自托管服务通常无鉴权。
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
+        if proxy:
+            opener = urllib.request.build_opener(
+                urllib.request.ProxyHandler({"http": proxy, "https": proxy})
+            )
+        else:
+            opener = urllib.request.build_opener()
         last_error: Exception | None = None
         deadline = time.monotonic() + max(1.0, float(timeout))
         for attempt in range(3):
@@ -1383,7 +1408,8 @@ class AttentionGatePlugin(Star):
                 method="POST",
             )
             try:
-                with urllib.request.urlopen(
+                opener_func = opener.open if proxy else urllib.request.urlopen
+                with opener_func(
                     request, timeout=max(1.0, remaining)
                 ) as response:
                     return json.loads(response.read().decode("utf-8"))
@@ -1415,6 +1441,115 @@ class AttentionGatePlugin(Star):
         raw = str(self._cfg("decision_backend", "auto") or "auto").strip().lower()
         return raw if raw in {"auto", "astrbot", "legacy"} else "auto"
 
+    def _decision_ui_state(self) -> dict[str, Any]:
+        """WebUI 判断模型面板需要的状态：后端、Provider 列表、默认项。"""
+
+        context = getattr(self, "context", None)
+        manager = getattr(context, "provider_manager", None)
+        providers: list[dict[str, Any]] = []
+        for item in getattr(manager, "providers_config", None) or []:
+            if not isinstance(item, dict):
+                continue
+            if str(item.get("provider_type") or "") != "decision":
+                continue
+            provider_id = str(item.get("id") or "").strip()
+            if not provider_id:
+                continue
+            providers.append(
+                {
+                    "id": provider_id,
+                    "model": str(item.get("model") or ""),
+                    "type": str(item.get("type") or ""),
+                    "enabled": item.get("enable", True) is not False,
+                }
+            )
+        default_provider = ""
+        instance = getattr(manager, "curr_decision_provider_inst", None)
+        if instance is not None:
+            default_provider = str(
+                (getattr(instance, "provider_config", {}) or {}).get("id") or ""
+            )
+        return {
+            "backend": self._decision_backend(),
+            "provider_id": str(self._cfg("decision_provider_id", "") or ""),
+            "default_provider_id": default_provider,
+            "providers": providers,
+            "astrbot_available": DECISION_API_AVAILABLE and bool(providers),
+            "legacy": {
+                "model": str(
+                    self._cfg("model", DEFAULT_JEV_MODEL) or DEFAULT_JEV_MODEL
+                ),
+                "endpoint": self._endpoint_url(),
+            },
+        }
+
+    async def _save_decision_ui_settings(
+        self, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        backend = str(payload.get("backend") or "auto").strip().lower()
+        if backend not in {"auto", "astrbot", "legacy"}:
+            raise ValueError(f"未知判断后端: {backend}")
+        provider_id = str(payload.get("provider_id") or "").strip()
+        providers = self._available_decision_providers()
+        if backend != "legacy":
+            if provider_id and provider_id not in providers:
+                raise ValueError(f"判断模型 Provider 不存在或未启用: {provider_id}")
+            if not provider_id and not providers:
+                raise ValueError(
+                    "AstrBot 里没有可用的判断模型，请先在「提供商 → 判断模型」添加"
+                )
+        self.config["decision_backend"] = backend
+        self.config["decision_provider_id"] = provider_id
+        save_async = getattr(self.config, "save_config_async", None)
+        if callable(save_async):
+            await save_async()
+        else:
+            save = getattr(self.config, "save_config", None)
+            if callable(save):
+                save()
+        logger.info(
+            "%s 判断模型配置已更新: backend=%s | provider=%s",
+            LOG,
+            backend,
+            provider_id or "(AstrBot 默认)",
+        )
+        return self._decision_ui_state()
+
+    async def _test_decision_provider_ui(self) -> dict[str, Any]:
+        """WebUI 判断模型连通性测试：走一遍真实判定问题转换。"""
+
+        questions: dict[str, Any] = {
+            "connectivity": {
+                "type": "noul",
+                "instructions": (
+                    "这是一次判断模型连通性测试：请判断这句话是否在点名某个机器人？"
+                ),
+                "criteria": {
+                    "true": "句子在点名某个机器人",
+                    "false": "句子只是测试说明，没有点名",
+                },
+            }
+        }
+        state = {"task": "decision-connectivity-test"}
+        started = time.monotonic()
+        backend = self._decision_backend()
+        used = "legacy"
+        if backend != "legacy" and await self._astrbot_decision_available():
+            response = await self._call_astrbot_decision(state, questions, timeout=8.0)
+            used = "astrbot"
+        elif backend == "astrbot":
+            raise RuntimeError("AstrBot 未配置可用的判断模型 Provider")
+        else:
+            response = await self._call_legacy_jev(state, questions, timeout=8.0)
+        answers = response.get("answers") if isinstance(response, dict) else {}
+        nouls, score = extract_nouls(answers if isinstance(answers, dict) else {})
+        return {
+            "backend": used,
+            "latency_ms": int((time.monotonic() - started) * 1000),
+            "probability": next(iter(nouls.values()), None),
+            "score": score,
+        }
+
     def _available_decision_providers(self) -> list[str]:
         """列出 AstrBot 里已启用的判断模型 Provider ID，便于配置和排查。"""
 
@@ -1434,21 +1569,99 @@ class AttentionGatePlugin(Star):
                 ids.append(provider_id)
         return ids
 
-    async def _astrbot_decision_available(self) -> bool:
+    async def _astrbot_decision_provider(self) -> Any:
+        """返回本次要用的 AstrBot 判断 Provider 实例；未配置返回 None。"""
+
         if not DECISION_API_AVAILABLE:
-            return False
+            return None
         context = getattr(self, "context", None)
         manager = getattr(context, "provider_manager", None)
         if manager is None:
-            return False
+            return None
         configured = str(self._cfg("decision_provider_id", "") or "").strip()
         try:
             if configured:
                 provider = await manager.get_provider_by_id(configured)
-                return isinstance(provider, DecisionProvider)
-            return bool(getattr(manager, "decision_provider_insts", None))
+                return provider if isinstance(provider, DecisionProvider) else None
+            current = getattr(manager, "curr_decision_provider_inst", None)
+            if isinstance(current, DecisionProvider):
+                return current
+            instances = getattr(manager, "decision_provider_insts", None) or ()
+            return instances[0] if instances else None
         except Exception:  # noqa: BLE001
-            return False
+            return None
+
+    async def _astrbot_decision_available(self) -> bool:
+        return await self._astrbot_decision_provider() is not None
+
+    @staticmethod
+    def _systemone_endpoint(api_base: Any) -> str:
+        """按 AstrBot system_one_decision 适配器的规则得到最终 endpoint。"""
+
+        raw = str(api_base or "").strip()
+        if not raw:
+            return ""
+        exact = raw.endswith("/")
+        base = raw.rstrip("/")
+        if exact or base.endswith("/systemone"):
+            return base
+        return base + "/systemone"
+
+    async def _call_systemone_provider(
+        self,
+        provider: Any,
+        state: dict[str, Any],
+        questions: dict[str, Any],
+        *,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
+        """复用 system_one_decision Provider 的连接配置发插件原生请求。
+
+        AstrBot 的 system_one_decision 适配器要求 score / choice 答案附带
+        confidence；部分 SystemOne / Jev 服务只返回概率与分数。这里复用同一
+        Provider 的 endpoint / model / key / proxy / 自定义 headers，发送插件
+        原本就使用的 SystemOne 请求，避免被严格的答案校验拒绝。
+        """
+
+        provider_config = getattr(provider, "provider_config", None) or {}
+        endpoint = str(getattr(provider, "base_url", "") or "").strip()
+        if not endpoint:
+            endpoint = self._systemone_endpoint(provider_config.get("api_base"))
+        if not endpoint:
+            raise RuntimeError("AstrBot 判断模型没有可用的 api_base")
+        model = str(
+            getattr(provider, "model", "")
+            or provider_config.get("model")
+            or DEFAULT_JEV_MODEL
+        )
+        raw_key = provider_config.get("key")
+        api_key = str(raw_key) if isinstance(raw_key, str) else ""
+        proxy = str(provider_config.get("proxy") or "").strip() or None
+        custom_headers = provider_config.get("custom_headers")
+        extra_headers = custom_headers if isinstance(custom_headers, dict) else None
+        configured = max(0.2, _as_float(self._cfg("jev_timeout_seconds", 8.0), 8.0))
+        effective = configured
+        if timeout is not None:
+            effective = min(configured, max(0.2, float(timeout) - 0.05))
+        response = await asyncio.wait_for(
+            asyncio.to_thread(
+                self._call_jev_sync,
+                state,
+                questions,
+                effective,
+                endpoint=endpoint,
+                model=model,
+                api_key=api_key,
+                proxy=proxy,
+                extra_headers=extra_headers,
+            ),
+            timeout=max(0.3, effective),
+        )
+        if not isinstance(response, dict) or not isinstance(
+            response.get("answers"), dict
+        ):
+            raise RuntimeError("判断模型返回了无效响应")
+        return response
 
     async def _call_astrbot_decision(
         self,
@@ -1457,6 +1670,16 @@ class AttentionGatePlugin(Star):
         *,
         timeout: float | None = None,
     ) -> dict[str, Any]:
+        provider = await self._astrbot_decision_provider()
+        if provider is None:
+            raise RuntimeError("AstrBot 未配置可用的判断模型 Provider")
+        provider_type = str(
+            (getattr(provider, "provider_config", None) or {}).get("type") or ""
+        )
+        if provider_type == "system_one_decision":
+            return await self._call_systemone_provider(
+                provider, state, questions, timeout=timeout
+            )
         service = getattr(getattr(self, "context", None), "decision", None)
         if service is None:
             raise RuntimeError("AstrBot 判断模型服务不可用")
@@ -1737,9 +1960,7 @@ class AttentionGatePlugin(Star):
             return False, "no_questions", {}
         image_observations: list[dict[str, Any]] = []
         image_urls = [
-            str(item)
-            for item in (target.get("image_urls") or [])
-            if str(item).strip()
+            str(item) for item in (target.get("image_urls") or []) if str(item).strip()
         ]
         vision = getattr(self, "_vision", None)
         if image_urls and vision is not None and vision.enabled:
@@ -2391,9 +2612,7 @@ class AttentionGatePlugin(Star):
         state = self._states.get(group_id) if group_id else None
         after = self._buffer_after(state, {"message_id": target_id}) if state else []
         new_after = [
-            item
-            for item in after
-            if _as_float(item.get("ts"), 0.0) >= released_at
+            item for item in after if _as_float(item.get("ts"), 0.0) >= released_at
         ]
         answer_texts = [
             str(item.get("content") or "")
@@ -2403,9 +2622,7 @@ class AttentionGatePlugin(Star):
             and answer_like(str(item.get("content") or ""))
         ]
         latest = new_after[-1] if new_after else None
-        closed = bool(
-            latest and explicit_stop(str(latest.get("content") or ""))
-        )
+        closed = bool(latest and explicit_stop(str(latest.get("content") or "")))
         completion_text = "".join(
             str(getattr(comp, "text", ""))
             for comp in chain
@@ -2414,16 +2631,12 @@ class AttentionGatePlugin(Star):
         outcome = evaluate_precheck(
             target_message_id=target_id,
             completion_text=completion_text,
-            quote_target_id=str(
-                snapshot.get("quote_target_id") or target_id
-            ),
+            quote_target_id=str(snapshot.get("quote_target_id") or target_id),
             recalled=self._send_gate.was_recalled(target_id),
             closed=closed,
             answer_texts=answer_texts,
             new_message_count=len(new_after),
-            duplicate_target=bool(
-                state and target_id in state.get("sent_targets", ())
-            ),
+            duplicate_target=bool(state and target_id in state.get("sent_targets", ())),
             policies={
                 "recall": str(
                     self._cfg("precheck_recall_policy", "reaction_allowed")
@@ -2444,9 +2657,7 @@ class AttentionGatePlugin(Star):
             ),
         )
         trace_id = str(
-            snapshot.get("trace_id")
-            or event.get_extra("attention_trace_id")
-            or ""
+            snapshot.get("trace_id") or event.get_extra("attention_trace_id") or ""
         )
         self._trace_event(
             trace_id,
@@ -2476,8 +2687,7 @@ class AttentionGatePlugin(Star):
                 comp
                 for comp in chain
                 if not (
-                    isinstance(comp, Reply)
-                    and str(getattr(comp, "id", "")) == quote_id
+                    isinstance(comp, Reply) and str(getattr(comp, "id", "")) == quote_id
                 )
             ]
             if not kept:
@@ -2628,9 +2838,7 @@ class AttentionGatePlugin(Star):
             return False
         budget = _as_float(event.get_extra("send_gate_decision_budget"), 0.0)
         trace_id = str(
-            payload.get("trace_id")
-            or event.get_extra("attention_trace_id")
-            or ""
+            payload.get("trace_id") or event.get_extra("attention_trace_id") or ""
         )
         try:
             act, reason, detail = await self._judge(
@@ -2901,9 +3109,7 @@ class AttentionGatePlugin(Star):
             gate_mode=self._gate_mode(),
             send_gate_enable=self._bool("send_gate_enable", False),
             enforce_private=self._bool("send_gate_enforce_private", False),
-            block_enabled=self._bool(
-                "send_gate_block_native_followup_private", True
-            ),
+            block_enabled=self._bool("send_gate_block_native_followup_private", True),
             window_pending=pending,
         )
 

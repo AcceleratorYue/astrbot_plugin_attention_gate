@@ -18,7 +18,7 @@ AstrBot 的消息发送门控插件（v0.11.0）。它把“要不要主动接�
   目标被撤回、他人已经答过、话题已经结束、同一目标重复？
 
 可观测层（v0.10，可选）：
-  SQLite trace + 只读 WebUI；目标图片视觉摘要（可选）
+  SQLite trace + WebUI（trace 只读，判断模型可调）；目标图片视觉摘要（可选）
 ```
 
 插件不生成回复正文，不直接发送消息，也不创建第二份 LLM 请求。人格、上下文、工具、长期记忆、静默规则等仍由 AstrBot 主线和其它插件处理。
@@ -57,7 +57,7 @@ AstrBot 4.30 重写了原生 follow-up 的实现：
 → 主动回复窗口内出现新消息时 revalidate
 → 释放原请求，交给 AstrBot 主模型管线
 → 发送前复核（撤回 / 已答 / 结束 / 重复）
-→ 发送；判定与复核链路写入 decisions JSONL 与 trace.db，可在只读 WebUI 查看
+→ 发送；判定与复核链路写入 decisions JSONL 与 trace.db，可在 WebUI 查看
 ```
 
 ### 主动判定层
@@ -104,7 +104,7 @@ AstrBot 4.30 重写了原生 follow-up 的实现：
 
 - **SQLite trace**：`<插件数据目录>/trace.db`，WAL 模式；`traces` + `events` 两张表；后台线程批量写入，不阻塞事件循环；启动时按保留天数清理。
 - **默认不存聊天正文**：只存 `content_hash` / `content_len`；打开 `trace_store_content` 才存截断正文；图片 URL 去掉 query。
-- **只读 WebUI**：插件页面 `views/attention-gate/index.html` 通过 AstrBot 官方 bridge SDK 调用本插件注册的只读接口，提供概览、统计、最近判定、trace 时间线和脱敏 JSON 导出。
+- **WebUI**：插件页面 `views/attention-gate/index.html` 通过 AstrBot 官方 bridge SDK 调用本插件接口，提供概览、统计、最近判定、trace 时间线、脱敏 JSON 导出，以及判断模型（后端 / Provider）选择与连通性测试。
 - **不引入独立 Web 服务**：页面与接口都由 AstrBot 本身提供，不使用外部 CDN。
 
 ### 图片视觉（v0.10，可选）
@@ -138,7 +138,7 @@ AstrBot/data/plugins/astrbot_plugin_attention_gate
 
 3. 在插件配置中填写 Jev 服务地址、模型和 API Key（如服务商要求）。
 
-4. 可选：启用图片视觉（需要 AstrBot 中已注册多模态 Provider）、启用 SQLite trace / 只读 WebUI、启用发送门控的 ONNX 句尾节奏。ONNX 模型缺失时插件会自动从 ModelScope 下载；也可以手动放置模型，详见下文。
+4. 可选：启用图片视觉（需要 AstrBot 中已注册多模态 Provider）、启用 SQLite trace / WebUI、启用发送门控的 ONNX 句尾节奏。ONNX 模型缺失时插件会自动从 ModelScope 下载；也可以手动放置模型，详见下文。
 
 ### 运行环境
 
@@ -305,6 +305,8 @@ WebUI 页面依赖 AstrBot 的插件页面 bridge 与 Web API 注册能力。运
 | `decision_backend` | `auto`（默认）：有可用 AstrBot 判断模型时使用它，未配置或调用失败时回退到 `jev_provider_url` 的 Jev 服务；`astrbot`：只使用 AstrBot 判断模型，失败直接 pass；`legacy`：只使用插件自己的 Jev 服务 |
 | `decision_provider_id` | AstrBot 判断模型 Provider 的 ID；留空使用 AstrBot 当前默认判断模型。`decision_backend=legacy` 时忽略 |
 
+也可以直接在插件 WebUI 的「判断模型」面板里选择后端与 Provider 并保存，页面会调用 `webui/decision` 写入这两个配置项。
+
 在 AstrBot 里新建判断模型时，按所用服务的协议选择适配器：
 
 - `system_one_decision`：System One / Jev 协议，适合提供 `state` + `questions` 判定的服务；
@@ -314,6 +316,8 @@ WebUI 页面依赖 AstrBot 的插件页面 bridge 与 Web API 注册能力。运
 
 - `system_one_decision`：填服务根地址时，适配器会在其后补 `/systemone`；如果服务只暴露一个完整的判定路径（例如以 `/v1/decision` 结尾），把 `api_base` 填成该完整路径并**保留结尾 `/`**，适配器会按原样使用、不再拼接。模型 ID 按服务商文档填写。
 - `openai_decision`：填服务根地址即可，适配器会在其后补 `/decisions`。
+
+插件对 `system_one_decision` Provider 采用连接复用：读取该 Provider 的 endpoint / model / key / proxy / custom headers，发送插件原本的 SystemOne 请求（不经过 `DecisionService` 的答案校验），因此兼容只返回 `noul` / `score` / 概率、不带 `confidence` 的 Jev 类服务；`openai_decision` 等其它判断 Provider 走 AstrBot `DecisionService` 的类型化问答。
 
 `state_as_text` 同样作用于判断模型：`true` 时把 state 序列化成 JSON 文本发送，`false` 时直接发送结构化对象。
 
@@ -582,7 +586,7 @@ precheck 的 LLM 二次重判（对生成期间的新消息重新调用模型判
 - 新增 `gate_mode` 统一运行模式，旧 `dry_run` / `send_gate_dry_run` 不再是主要开关。
 - 默认判定策略改为 `decision_policy=balanced`；需要完全旧行为时设为 `legacy`。
 - 新增发送前复核（默认开启），撤回/已答不再一律取消或丢弃。
-- 新增 SQLite trace（默认开启，3 天保留、默认脱敏）和只读 WebUI。
+- 新增 SQLite trace（默认开启，3 天保留、默认脱敏）和 WebUI。
 - 新增图片视觉（默认关闭）。
 - 版本号升到 `0.10.0`，`metadata.yaml` 同步；0.10.1 增加私聊 follow-up capture 保护；0.10.2 让该保护适配 AstrBot 4.30 steering（窗口内拦截、窗口外放行合并）。
 - 0.11.0 新增 `decision_backend` / `decision_provider_id`：可直接使用 AstrBot「判断模型」Provider，`auto` 未配置或调用失败时回退插件自己的 Jev 服务。
@@ -611,7 +615,7 @@ precheck 的 LLM 二次重判（对生成期间的新消息重新调用模型判
 ### 推荐升级步骤
 
 1. 备份当前插件配置与 `data/plugin_data/astrbot_plugin_attention_gate/`（尤其是 `decisions_*.jsonl`）。
-2. 首轮设置 `gate_mode=shadow`，观察 2–3 天：查看 `decisions_*.jsonl`、`trace.db` 和只读 WebUI 的判定分布，确认 balanced 的行为符合预期。
+2. 首轮设置 `gate_mode=shadow`，观察 2–3 天：查看 `decisions_*.jsonl`、`trace.db` 和 WebUI 的判定分布，确认 balanced 的行为符合预期。
 3. 如果希望先对比旧行为，可在 shadow 期间用 `decision_policy=legacy`，确认无误后再切 `balanced`。
 4. 确认后再把 `gate_mode` 改为 `enforce`，需要统一发送窗口时同时开启 `send_gate_enable`；建议先在 `send_gate_enforce_groups` 中只填一个群灰度。
 5. 观察 precheck 的 `cancel` / `drop` 事件，确认撤回、已答、结束场景符合预期。
@@ -619,7 +623,7 @@ precheck 的 LLM 二次重判（对生成期间的新消息重新调用模型判
 ### 回滚
 
 - 仓库保留 v0.9.4 tag，可直接回退旧版本。
-- `gate_mode=off` 可停用新增的判定/复核拦截行为（trace 存储与只读 WebUI 仍可访问，但不会产生新的判定记录）。
+- `gate_mode=off` 可停用新增的判定/复核拦截行为（trace 存储与 WebUI 仍可访问，但不会产生新的判定记录）。
 - `decision_policy=legacy` 恢复 v0.9.4 的硬门判定。
 - 不想用发送前复核时设置 `precheck_enable=false`；不想用视觉时保持 `vision_enable=false`；不想写 trace 时设置 `trace_enable=false`。
 
@@ -667,7 +671,7 @@ send       发送完成
 
 不同链路只包含实际发生的阶段；没有 `trace_id` 的普通请求只写发送门控 JSONL，不写 trace.db。
 
-### 只读 WebUI
+### WebUI 页面
 
 页面：
 
@@ -679,14 +683,15 @@ views/attention-gate/index.html
 
 ```text
 概览：运行模式、版本与 trace 状态、判定数、回复/静默、近 1 小时 trace 数、运行统计（lane 数等）
+判断模型：选择判断后端与 AstrBot 判断模型 Provider、保存配置、测试连接
 统计：近 1 小时 / 24 小时 / 7 天
 最近判定：按动作筛选、选择数量、点击查看 trace 时间线
 导出：脱敏 JSON（最多 500 条，不含正文原文）
 ```
 
-页面只读，不修改配置、不写 trace、不触发发送。没有独立 Web 服务，也不使用外部 CDN；样式与脚本内联，唯一外部脚本是 AstrBot 自己的 bridge SDK。
+trace 与导出只读：不写 trace、不触发发送；判断模型面板只写入 `decision_backend` / `decision_provider_id` 两个插件配置项，保存后立即生效，不需要重载插件。没有独立 Web 服务，也不使用外部 CDN；样式与脚本内联，唯一外部脚本是 AstrBot 自己的 bridge SDK。
 
-### Web API 路由（只读）
+### Web API 路由
 
 页面内使用相对路径；后端注册在插件名前缀下：
 
@@ -697,6 +702,9 @@ views/attention-gate/index.html
 | `/{插件名}/webui/traces` | GET | `limit`（默认 50，上限 200）、`group`、`action`、`since` |
 | `/{插件名}/webui/trace` | GET | `trace_id` |
 | `/{插件名}/webui/export` | GET | `days`（默认 3，上限 30） |
+| `/{插件名}/webui/decision` | GET | 判断模型状态：后端、Provider 列表、默认项、Jev 服务信息 |
+| `/{插件名}/webui/decision` | POST | JSON `{backend, provider_id}`，保存判断模型配置 |
+| `/{插件名}/webui/decision-test` | POST | 走一次真实判定调用，返回耗时、概率与使用的后端 |
 
 接口均为 GET，返回 JSON；异常统一收敛为 `{"ok": false, "error": ...}`。WebUI 暂不含写操作、SSE/实时推送；导出只提供脱敏 JSON，不含其它格式。
 
@@ -756,7 +764,7 @@ data/plugin_data/astrbot_plugin_attention_gate/send_gate_dryrun_YYYYMMDD.jsonl
 
 - `decisions_*.jsonl` 记录群号、发送者、消息内容和判定结果，用于复盘主动回复；`gate_mode=auto` 的迁移事件也会写入（`kind=config_migrated`）。
 - `send_gate_dryrun_*.jsonl` 是发送门控的观察/执行日志；默认不记录消息正文，`send_gate_log_content` 打开时才记录前 80 字。
-- `trace.db` 是结构化判定链路，可在只读 WebUI 中查看，也可通过 `webui/export` 脱敏导出。
+- `trace.db` 是结构化判定链路，可在 WebUI 中查看，也可通过 `webui/export` 脱敏导出。
 
 运行日志中的诊断：
 
@@ -800,7 +808,7 @@ shadow would act: ...
 - 图片视觉只观察目标消息的图片；引用消息、最近消息等其它图片来源尚未接入，也不会替代主模型的图片输入；
 - 视觉只生成图片理解摘要，不做图片生成或编辑；
 - 视觉失败按中性处理，不产生硬否决；Provider 不可用或未开启时行为与 v0.9.4 一致；
-- WebUI 只读：不能修改配置、不能触发发送、没有 SSE/实时推送；导出为脱敏 JSON，最多 500 条；
+- WebUI 的 trace / 导出只读（不触发发送、没有 SSE/实时推送，导出为脱敏 JSON，最多 500 条）；判断模型面板可写入 `decision_backend` / `decision_provider_id`，不修改其它插件配置；
 - `trace_enable=false` 时只保留 JSONL 日志，WebUI 无数据；
 - 只有 `agent_runner.runner_type=local` 会触发 waiting hook；第三方 agent runner 下发送窗口不生效，主动回复退回非延迟判断；
 - 群聊中同发送者的原生 follow-up capture 仍可能在 `OnWaitingLLMRequest` 之前消费消息；私聊在门控窗口内由 `send_gate_block_native_followup_private` 阻止，窗口外交给 AstrBot steering 合并进当前轮；
@@ -825,7 +833,7 @@ python -m unittest discover -s tests -v
 ```text
 语义判定 balanced / legacy、硬门与软否决、提问救援、本地语义信号、
 模式迁移、发送前复核、SQLite trace（脱敏/保留/队列/WAL）、
-只读 Web API 与导出脱敏、图片视觉（缓存/超时/失败策略/并发上限）、
+Web API（trace 只读 + 判断模型读写）与导出脱敏、图片视觉（缓存/超时/失败策略/并发上限）、
 请求分类、配置契约、Jev state 裁剪、root/follower 合并、
 主动候选共享决策、晚到 root 恢复、late decision、
 取消/超时冷却回滚、revalidate、ONNX 模型来源与自动下载、

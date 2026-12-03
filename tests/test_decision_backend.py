@@ -44,15 +44,49 @@ class FakeDecisionProvider(DecisionProvider):
         return {}
 
 
+class FakeOpenAIProvider(FakeDecisionProvider):
+    def __init__(self) -> None:
+        self.provider_config = {"type": "openai_decision", "model": "m"}
+
+
+class FakeSystemOneProvider(FakeDecisionProvider):
+    def __init__(self) -> None:
+        self.provider_config = {
+            "type": "system_one_decision",
+            "api_base": "https://example.test/v1/decision/",
+            "model": "demo-model",
+            "key": "demo-key",
+            "proxy": "",
+            "custom_headers": {"X-Test": "1"},
+        }
+        self.base_url = "https://example.test/v1/decision"
+        self.model = "demo-model"
+
+
 class FakeProviderManager:
-    def __init__(self, provider: object | None = None) -> None:
+    def __init__(
+        self,
+        provider: object | None = None,
+        *,
+        configs: list[dict] | None = None,
+        default_provider_id: str = "",
+    ) -> None:
         self.provider = provider
-        self.providers_config = [
-            {"id": "dec_a", "provider_type": "decision", "enable": True},
-            {"id": "dec_b", "provider_type": "decision", "enable": False},
-            {"id": "chat_a", "provider_type": None, "enable": True},
-        ]
+        self.providers_config = (
+            configs
+            if configs is not None
+            else [
+                {"id": "dec_a", "provider_type": "decision", "enable": True},
+                {"id": "dec_b", "provider_type": "decision", "enable": False},
+                {"id": "chat_a", "provider_type": None, "enable": True},
+            ]
+        )
         self.decision_provider_insts = [provider] if provider is not None else []
+        self.curr_decision_provider_inst = (
+            SimpleNamespace(provider_config={"id": default_provider_id})
+            if default_provider_id
+            else None
+        )
 
     async def get_provider_by_id(self, provider_id: str):
         if provider_id == "dec_a":
@@ -77,16 +111,33 @@ class FakeDecisionService:
         return self.answers
 
 
+class WritableConfig(dict):
+    """可写插件配置，模拟 AstrBotConfig 的保存接口。"""
+
+    def __init__(self, values: dict | None = None) -> None:
+        super().__init__(values or {})
+        self.save_calls = 0
+
+    def get(self, key, default=None):
+        return dict.get(self, key, default)
+
+    async def save_config_async(self) -> bool:
+        self.save_calls += 1
+        return True
+
+
 def make_plugin(
     values: dict | None = None,
     *,
+    config: WritableConfig | None = None,
     provider: object | None = None,
     service: FakeDecisionService | None = None,
+    manager: FakeProviderManager | None = None,
 ) -> AttentionGatePlugin:
     plugin = object.__new__(AttentionGatePlugin)
-    plugin.config = FakeConfig(values or {})
+    plugin.config = config if config is not None else FakeConfig(values or {})
     plugin.context = SimpleNamespace(
-        provider_manager=FakeProviderManager(provider),
+        provider_manager=manager or FakeProviderManager(provider),
         decision=service or FakeDecisionService(),
     )
     return plugin
@@ -280,6 +331,7 @@ class AstrbotCallTests(unittest.IsolatedAsyncioTestCase):
                 "state_as_text": True,
                 "jev_timeout_seconds": 3.0,
             },
+            provider=FakeOpenAIProvider(),
             service=service,
         )
         result = await plugin._call_astrbot_decision(
@@ -299,6 +351,7 @@ class AstrbotCallTests(unittest.IsolatedAsyncioTestCase):
         )
         plugin = make_plugin(
             {"decision_provider_id": "", "state_as_text": False},
+            provider=FakeOpenAIProvider(),
             service=service,
         )
         await plugin._call_astrbot_decision(
@@ -309,9 +362,181 @@ class AstrbotCallTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(service.last_call["state"], {"text": "hello"})
 
     async def test_empty_questions_raise(self) -> None:
-        plugin = make_plugin()
+        plugin = make_plugin(provider=FakeOpenAIProvider())
         with self.assertRaises(ValueError):
             await plugin._call_astrbot_decision({}, {})
+
+    async def test_systemone_provider_uses_native_request(self) -> None:
+        service = FakeDecisionService(
+            answers={"ignored": DecisionBooleanAnswer(probability=0.1)}
+        )
+        plugin = make_plugin(
+            {"decision_provider_id": "dec_a", "jev_timeout_seconds": 4.0},
+            provider=FakeSystemOneProvider(),
+            service=service,
+        )
+        captured: dict = {}
+
+        def fake_sync(state, questions, timeout, **kwargs):
+            captured.update(kwargs)
+            captured["timeout"] = timeout
+            return {"answers": {"is_mentioned": {"type": "noul", "noul": 0.8}}}
+
+        plugin._call_jev_sync = fake_sync
+        result = await plugin._call_astrbot_decision(
+            {"text": "hi"},
+            {"is_mentioned": {"type": "noul", "instructions": "点名？"}},
+        )
+        self.assertEqual(result["answers"]["is_mentioned"]["noul"], 0.8)
+        self.assertEqual(captured["endpoint"], "https://example.test/v1/decision")
+        self.assertEqual(captured["model"], "demo-model")
+        self.assertEqual(captured["api_key"], "demo-key")
+        self.assertEqual(captured["extra_headers"], {"X-Test": "1"})
+        # 不经过 DecisionService 的严格答案校验。
+        self.assertEqual(service.last_call, {})
+
+    def test_systemone_endpoint_resolution(self) -> None:
+        fn = AttentionGatePlugin._systemone_endpoint
+        self.assertEqual(
+            fn("https://example.test/v1"), "https://example.test/v1/systemone"
+        )
+        self.assertEqual(
+            fn("https://example.test/v1/decision/"),
+            "https://example.test/v1/decision",
+        )
+        self.assertEqual(
+            fn("https://example.test/v1/systemone"),
+            "https://example.test/v1/systemone",
+        )
+        self.assertEqual(fn(""), "")
+
+
+class DecisionUiTests(unittest.IsolatedAsyncioTestCase):
+    def _plugin(
+        self, values: dict | None = None, *, manager=None
+    ) -> AttentionGatePlugin:
+        config = WritableConfig(values or {})
+        return make_plugin(
+            config=config,
+            manager=manager
+            or FakeProviderManager(
+                configs=[
+                    {"id": "dec_a", "provider_type": "decision", "enable": True},
+                    {"id": "dec_b", "provider_type": "decision", "enable": False},
+                    {"id": "dec_a", "model": "m1", "type": "system_one_decision"},
+                ]
+            ),
+        )
+
+    def test_state_lists_decision_providers(self) -> None:
+        manager = FakeProviderManager(
+            provider=FakeDecisionProvider(),
+            configs=[
+                {
+                    "id": "dec_a",
+                    "provider_type": "decision",
+                    "type": "system_one_decision",
+                    "model": "m1",
+                    "enable": True,
+                },
+                {
+                    "id": "dec_b",
+                    "provider_type": "decision",
+                    "type": "openai_decision",
+                    "model": "m2",
+                    "enable": False,
+                },
+                {"id": "chat_a", "provider_type": None},
+            ],
+            default_provider_id="dec_a",
+        )
+        plugin = self._plugin(
+            {"decision_backend": "auto", "decision_provider_id": "dec_a"},
+            manager=manager,
+        )
+        state = plugin._decision_ui_state()
+        self.assertEqual(state["backend"], "auto")
+        self.assertEqual(state["provider_id"], "dec_a")
+        self.assertEqual(state["default_provider_id"], "dec_a")
+        self.assertEqual(
+            [item["id"] for item in state["providers"]], ["dec_a", "dec_b"]
+        )
+        self.assertTrue(state["providers"][0]["enabled"])
+        self.assertFalse(state["providers"][1]["enabled"])
+        self.assertIn("endpoint", state["legacy"])
+
+    async def test_save_updates_config_and_returns_state(self) -> None:
+        plugin = self._plugin()
+        result = await plugin._save_decision_ui_settings(
+            {"backend": "astrbot", "provider_id": "dec_a"}
+        )
+        self.assertEqual(plugin.config["decision_backend"], "astrbot")
+        self.assertEqual(plugin.config["decision_provider_id"], "dec_a")
+        self.assertEqual(plugin.config.save_calls, 1)
+        self.assertEqual(result["backend"], "astrbot")
+
+    async def test_save_rejects_unknown_provider(self) -> None:
+        plugin = self._plugin()
+        with self.assertRaises(ValueError):
+            await plugin._save_decision_ui_settings(
+                {"backend": "astrbot", "provider_id": "missing"}
+            )
+
+    async def test_save_rejects_astrbot_without_providers(self) -> None:
+        plugin = self._plugin(manager=FakeProviderManager(configs=[]))
+        with self.assertRaises(ValueError):
+            await plugin._save_decision_ui_settings(
+                {"backend": "astrbot", "provider_id": ""}
+            )
+
+    async def test_legacy_save_does_not_require_provider(self) -> None:
+        plugin = self._plugin(manager=FakeProviderManager(configs=[]))
+        await plugin._save_decision_ui_settings(
+            {"backend": "legacy", "provider_id": ""}
+        )
+        self.assertEqual(plugin.config["decision_backend"], "legacy")
+
+    async def test_tester_uses_astrbot_path(self) -> None:
+        plugin = self._plugin()
+        calls: list = []
+
+        async def available():
+            return True
+
+        async def call(state, questions, *, timeout=None):
+            calls.append(questions)
+            return {"answers": {"connectivity": {"type": "noul", "noul": 0.67}}}
+
+        plugin._astrbot_decision_available = available
+        plugin._call_astrbot_decision = call
+        result = await plugin._test_decision_provider_ui()
+        self.assertEqual(result["backend"], "astrbot")
+        self.assertAlmostEqual(result["probability"], 0.67)
+        self.assertEqual(len(calls), 1)
+
+    async def test_tester_falls_back_to_legacy(self) -> None:
+        plugin = self._plugin({"decision_backend": "auto"})
+
+        async def available():
+            return False
+
+        async def legacy(state, questions, *, timeout=None):
+            return {"answers": {"connectivity": {"type": "noul", "noul": 0.1}}}
+
+        plugin._astrbot_decision_available = available
+        plugin._call_legacy_jev = legacy
+        result = await plugin._test_decision_provider_ui()
+        self.assertEqual(result["backend"], "legacy")
+
+    async def test_tester_astrbot_backend_without_provider_raises(self) -> None:
+        plugin = self._plugin({"decision_backend": "astrbot"})
+
+        async def available():
+            return False
+
+        plugin._astrbot_decision_available = available
+        with self.assertRaises(RuntimeError):
+            await plugin._test_decision_provider_ui()
 
 
 class SchemaTests(unittest.TestCase):

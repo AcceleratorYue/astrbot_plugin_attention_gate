@@ -1,7 +1,8 @@
-"""v0.10.0 Phase 4：WebUI 只读后端 API。
+"""v0.10.0 Phase 4 / v0.11.0：WebUI 后端 API。
 
-主程序在插件激活时调用 :func:`register_web_apis` 注册 5 条 GET 路由，
-页面 ``views/attention-gate/index.html`` 通过 AstrBot bridge SDK 调用。
+主程序在插件激活时调用 :func:`register_web_apis` 注册 trace 读取路由，
+以及判断模型状态/保存/测试路由；页面 ``views/attention-gate/index.html``
+通过 AstrBot bridge SDK 调用。
 
 约定：
 
@@ -19,12 +20,15 @@
     /{plugin_name}/webui/traces   GET  （limit / group / action / since）
     /{plugin_name}/webui/trace    GET  （trace_id）
     /{plugin_name}/webui/export   GET  （days=3）
+    /{plugin_name}/webui/decision GET/POST（读取状态；POST 保存 backend/provider_id）
+    /{plugin_name}/webui/decision-test POST（判断模型连通性测试）
 """
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
+import inspect
 import logging
 import math
 import re
@@ -79,7 +83,12 @@ _ROUTE_SUFFIXES = (
     "webui/traces",
     "webui/trace",
     "webui/export",
+    "webui/decision",
+    "webui/decision-test",
 )
+
+#: 判断模型后端可选项。
+DECISION_BACKENDS = ("auto", "astrbot", "legacy")
 
 
 # ---------------------------------------------------------------------------
@@ -291,9 +300,7 @@ def build_status(
     trace_enabled = bool(store is not None and getattr(store, "enabled", True))
     recent_count = 0
     if store is not None:
-        recent = _safe_call(
-            store.stats, None, window_seconds=RECENT_WINDOW_SECONDS
-        )
+        recent = _safe_call(store.stats, None, window_seconds=RECENT_WINDOW_SECONDS)
         if isinstance(recent, dict):
             recent_count = max(0, _opt_int(recent.get("total")) or 0)
 
@@ -558,6 +565,24 @@ def _respond(payload: Any) -> Any:
             return fallback
 
 
+def normalize_decision_backend(value: Any, default: str = "auto") -> str:
+    """归一化判断模型后端；未知值回退到默认值。"""
+
+    text = _as_text(value, default).strip().lower()
+    return text if text in DECISION_BACKENDS else default
+
+
+def build_decision_payload(decision_getter: Callable[[], Any] | None) -> dict[str, Any]:
+    """读取判断模型状态并包装成 WebUI 载荷。"""
+
+    data = _safe_call(decision_getter, None)
+    if not isinstance(data, dict):
+        return {"ok": False, "error": "判断模型状态不可用"}
+    payload = {"ok": True}
+    payload.update(data)
+    return payload
+
+
 def _failure(action: str, exc: Any) -> dict[str, Any]:
     detail = _as_text(exc).strip()
     message = action if not detail else f"{action}：{detail}"
@@ -573,6 +598,9 @@ def register_web_apis(
     mode_getter: Callable[[], str] | None = None,
     config_getter: Callable[[str, Any], Any] | None = None,
     stats_getter: Callable[[], Any] | None = None,
+    decision_getter: Callable[[], Any] | None = None,
+    decision_setter: Callable[[dict[str, Any]], Any] | None = None,
+    decision_tester: Callable[[], Any] | None = None,
 ) -> int:
     """注册 WebUI 只读路由，返回成功注册的路由数。
 
@@ -584,9 +612,12 @@ def register_web_apis(
         mode_getter: ``callable() -> str``，运行模式（off/shadow/enforce）。
         config_getter: ``callable(key, default)``，读取插件配置。
         stats_getter: ``callable() -> dict``，可选运行统计。
+        decision_getter: ``callable() -> dict``，判断模型状态（后端/Provider 列表/默认项）。
+        decision_setter: ``callable(payload) -> dict``，保存判断模型配置；可为协程。
+        decision_tester: ``callable() -> dict``，判断模型连通性测试；可为协程。
 
     Returns:
-        成功注册的路由数量（最多 5）。
+        成功注册的路由数量（最多 7）。
     """
     base = "/" + _as_text(plugin_name).strip().strip("/")
     if base == "/":
@@ -611,9 +642,7 @@ def register_web_apis(
     def _stats_job(window: Any) -> dict[str, Any]:
         return build_stats(_resolve_store(), window=window)
 
-    def _traces_job(
-        limit: Any, group: Any, action: Any, since: Any
-    ) -> dict[str, Any]:
+    def _traces_job(limit: Any, group: Any, action: Any, since: Any) -> dict[str, Any]:
         return build_traces(
             _resolve_store(),
             limit=limit,
@@ -659,9 +688,7 @@ def register_web_apis(
 
     async def webui_trace() -> Any:
         try:
-            payload = await asyncio.to_thread(
-                _trace_job, _query_value("trace_id", "")
-            )
+            payload = await asyncio.to_thread(_trace_job, _query_value("trace_id", ""))
         except Exception as exc:  # noqa: BLE001
             payload = _failure("读取 trace 详情失败", exc)
         return _respond(payload)
@@ -675,12 +702,78 @@ def register_web_apis(
             payload = _failure("导出 trace 失败", exc)
         return _respond(payload)
 
+    def _request_method() -> str:
+        proxy = _astrbot_request
+        if proxy is None:
+            return ""
+        try:
+            return str(proxy.method or "").upper()
+        except Exception:  # noqa: BLE001 - 无请求上下文
+            return ""
+
+    async def _request_body() -> dict[str, Any]:
+        proxy = _astrbot_request
+        if proxy is None:
+            return {}
+        try:
+            body = await proxy.json(default={})
+        except Exception:  # noqa: BLE001
+            return {}
+        return body if isinstance(body, dict) else {}
+
+    async def webui_decision() -> Any:
+        if _request_method() != "POST":
+            return _respond(build_decision_payload(decision_getter))
+        body = await _request_body()
+        if not callable(decision_setter):
+            return _respond({"ok": False, "error": "判断模型配置接口未启用"})
+        payload = {
+            "backend": normalize_decision_backend(body.get("backend")),
+            "provider_id": _as_text(body.get("provider_id"), "").strip(),
+        }
+        try:
+            result = decision_setter(payload)
+            if inspect.isawaitable(result):
+                result = await result
+        except Exception as exc:  # noqa: BLE001
+            return _respond(_failure("保存判断模型配置失败", exc))
+        response: dict[str, Any] = {"ok": True}
+        if isinstance(result, dict):
+            response.update(result)
+        return _respond(response)
+
+    async def webui_decision_test() -> Any:
+        if not callable(decision_tester):
+            return _respond({"ok": False, "error": "判断模型测试接口未启用"})
+        try:
+            result = decision_tester()
+            if inspect.isawaitable(result):
+                result = await result
+        except Exception as exc:  # noqa: BLE001
+            return _respond(_failure("判断模型测试失败", exc))
+        response = {"ok": True}
+        if isinstance(result, dict):
+            response.update(result)
+        return _respond(response)
+
     specs = (
         ("webui/status", webui_status, ["GET"], "关注门控 WebUI：运行状态"),
         ("webui/stats", webui_stats, ["GET"], "关注门控 WebUI：窗口统计"),
         ("webui/traces", webui_traces, ["GET"], "关注门控 WebUI：最近判定列表"),
         ("webui/trace", webui_trace, ["GET"], "关注门控 WebUI：trace 详情"),
         ("webui/export", webui_export, ["GET"], "关注门控 WebUI：脱敏导出"),
+        (
+            "webui/decision",
+            webui_decision,
+            ["GET", "POST"],
+            "关注门控 WebUI：判断模型状态与保存",
+        ),
+        (
+            "webui/decision-test",
+            webui_decision_test,
+            ["POST"],
+            "关注门控 WebUI：判断模型连通性测试",
+        ),
     )
     registered = 0
     for suffix, handler, methods, desc in specs:
@@ -696,6 +789,7 @@ def register_web_apis(
 
 __all__ = [
     "CONTENT_PREVIEW_CHARS",
+    "DECISION_BACKENDS",
     "DEFAULT_EXPORT_DAYS",
     "DEFAULT_TRACES_LIMIT",
     "DEFAULT_WINDOW",
@@ -710,7 +804,9 @@ __all__ = [
     "build_trace",
     "build_traces",
     "content_preview",
+    "build_decision_payload",
     "format_ts",
+    "normalize_decision_backend",
     "normalize_window",
     "parse_days",
     "parse_limit",

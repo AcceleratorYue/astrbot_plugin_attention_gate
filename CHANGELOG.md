@@ -8,7 +8,9 @@
 - 新增 `decision_provider_id`：AstrBot 判断模型 Provider ID；留空使用 AstrBot 当前默认判断模型。
 - 插件问题（`noul` / `score` / `choice`）与 AstrBot 的 `DecisionBooleanQuestion` / `DecisionScoreQuestion` / `DecisionChoiceQuestion` 互转，答案再转回现有 `answers` 结构；主动判定、完整性判断、revalidate 等调用点无需改动。
 - `state_as_text` 同样作用于判断模型：`true` 发送 JSON 文本，`false` 发送结构化对象。
+- `system_one_decision` Provider 采用连接复用：读取其 endpoint / model / key / proxy / custom headers 发送插件原生 SystemOne 请求，兼容不返回 `confidence` 的 Jev 类服务；其它判断 Provider 走 `DecisionService` 类型化问答。
 - 启动日志打印判断后端与 AstrBot 里已启用的判断模型 ID，便于填写 `decision_provider_id`。
+- 插件 WebUI 新增「判断模型」面板：选择判断后端与 AstrBot 判断模型 Provider、保存配置、测试连接（`webui/decision` / `webui/decision-test`），保存后立即生效，无需重载插件。
 - README 补充 `system_one_decision` / `openai_decision` 的 `api_base` 拼接规则，具体以所用服务商文档和适配器行为为准。
 - 新增单测：问题/答案转换、后端选择、`auto` 回退、`astrbot` fail closed、schema 字段。
 

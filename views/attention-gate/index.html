@@ -245,7 +245,7 @@
   <header class="page-head">
     <div>
       <h1>关注门控 · 可观测性</h1>
-      <p class="sub">只读查看运行模式、最近判定与 trace 时间线；导出数据已脱敏。</p>
+      <p class="sub">查看运行模式、最近判定与 trace 时间线；判断模型可直接在下方调整；导出数据已脱敏。</p>
     </div>
     <div class="toolbar">
       <label class="field">统计窗口
@@ -288,6 +288,32 @@
     </div>
   </section>
   <p id="overview-status" class="status" role="status" aria-live="polite"></p>
+
+  <section class="panel" aria-label="判断模型">
+    <div class="panel-head">
+      <h2>判断模型</h2>
+      <div class="toolbar">
+        <button id="decision-test" type="button">测试连接</button>
+        <button id="decision-save" class="primary" type="button">保存</button>
+      </div>
+    </div>
+    <div class="toolbar" style="margin-bottom:8px">
+      <label class="field">判断后端
+        <select id="decision-backend">
+          <option value="auto">auto（优先 AstrBot，失败回退 Jev）</option>
+          <option value="astrbot">astrbot（只用 AstrBot 判断模型）</option>
+          <option value="legacy">legacy（只用 Jev 服务）</option>
+        </select>
+      </label>
+      <label class="field">AstrBot 判断模型
+        <select id="decision-provider" style="min-width: 220px">
+          <option value="">（AstrBot 默认）</option>
+        </select>
+      </label>
+    </div>
+    <p class="muted" id="decision-hint" style="margin:0 0 6px;font-size:13px">读取中…</p>
+    <p id="decision-status" class="status" role="status" aria-live="polite"></p>
+  </section>
 
   <section class="panel" aria-label="最近判定">
     <div class="panel-head">
@@ -364,7 +390,7 @@
   </section>
 
   <footer class="page-foot">
-    数据来自插件本地 SQLite trace 存储，页面只读；如需更多记录请在插件配置中调整
+    trace 数据来自插件本地 SQLite 存储，只读展示；判断模型可在页面内调整；如需更多记录请在插件配置中调整
     <code>trace_retention_days</code>。
   </footer>
 </main>
@@ -574,6 +600,17 @@
     );
   }
 
+  function postJson(endpoint, body) {
+    if (typeof api.apiPost !== "function") {
+      return Promise.reject(new Error("页面桥接不支持写入接口，请刷新页面重试"));
+    }
+    return withTimeout(
+      api.apiPost(endpoint, body || {}),
+      REQUEST_TIMEOUT_MS,
+      "接口调用超时（" + REQUEST_TIMEOUT_MS / 1000 + " 秒），请刷新页面重试"
+    );
+  }
+
   function disableControls() {
     var controls = document.querySelectorAll("button, select");
     for (var index = 0; index < controls.length; index += 1) {
@@ -612,6 +649,142 @@
       chips.appendChild(node("span", "pill", key + "：" + shortValue(value)));
     }
     card.hidden = false;
+  }
+
+  function decisionOptionText(provider) {
+    var label = String(provider.id || "");
+    if (provider.model) {
+      label += " · " + provider.model;
+    }
+    if (provider.type) {
+      label += " · " + provider.type;
+    }
+    if (!provider.enabled) {
+      label += "（已禁用）";
+    }
+    return label;
+  }
+
+  function renderDecisionProviders(data) {
+    var select = $("decision-provider");
+    if (!select) {
+      return;
+    }
+    var providers = Array.isArray(data.providers) ? data.providers : [];
+    select.replaceChildren();
+    var fallback = node("option", null, "（AstrBot 默认）");
+    fallback.value = "";
+    select.appendChild(fallback);
+    providers.forEach(function (item) {
+      if (!item || !item.id) {
+        return;
+      }
+      var option = node("option", null, decisionOptionText(item));
+      option.value = String(item.id);
+      select.appendChild(option);
+    });
+    var current = data.provider_id || "";
+    var found = false;
+    for (var index = 0; index < select.options.length; index += 1) {
+      if (select.options[index].value === current) {
+        found = true;
+        break;
+      }
+    }
+    select.value = found ? current : "";
+  }
+
+  function renderDecisionHint(data) {
+    var providers = Array.isArray(data.providers) ? data.providers : [];
+    var enabled = providers.filter(function (item) {
+      return item && item.enabled;
+    });
+    var defaultId = data.default_provider_id || "";
+    var parts = [];
+    if (!enabled.length) {
+      parts.push("AstrBot 里还没有已启用的判断模型，请先在「提供商 → 判断模型」添加。");
+    } else {
+      parts.push(
+        "AstrBot 已启用 " +
+          enabled.length +
+          " 个判断模型" +
+          (defaultId ? "，默认 " + defaultId : "") +
+          "。"
+      );
+    }
+    var legacy = data.legacy || {};
+    parts.push(
+      "Jev 服务：" + (legacy.model || "-") + " @ " + (legacy.endpoint || "-")
+    );
+    setText("decision-hint", parts.join(" "));
+  }
+
+  function syncDecisionControls() {
+    var backend = $("decision-backend").value || "auto";
+    $("decision-provider").disabled = backend === "legacy";
+  }
+
+  async function loadDecision() {
+    try {
+      var data = await getJson("webui/decision");
+      if (!data || data.ok === false) {
+        throw new Error((data && data.error) || "判断模型接口返回失败");
+      }
+      $("decision-backend").value = data.backend || "auto";
+      renderDecisionProviders(data);
+      renderDecisionHint(data);
+      syncDecisionControls();
+      setStatus("decision-status", "", false);
+    } catch (error) {
+      setStatus("decision-status", "读取判断模型配置失败：" + errorText(error), true);
+    }
+  }
+
+  async function saveDecision() {
+    var button = $("decision-save");
+    button.disabled = true;
+    setStatus("decision-status", "保存中…", false);
+    try {
+      await postJson("webui/decision", {
+        backend: $("decision-backend").value || "auto",
+        provider_id: $("decision-provider").value || ""
+      });
+      setStatus("decision-status", "已保存，下一次判定会使用新配置。", false);
+      await loadDecision();
+    } catch (error) {
+      setStatus("decision-status", "保存失败：" + errorText(error), true);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function testDecision() {
+    var button = $("decision-test");
+    button.disabled = true;
+    setStatus("decision-status", "测试中…", false);
+    try {
+      var data = await postJson("webui/decision-test", {});
+      if (!data || data.ok === false) {
+        throw new Error((data && data.error) || "测试接口返回失败");
+      }
+      var backendLabel =
+        data.backend === "astrbot" ? "AstrBot 判断模型" : "Jev 服务";
+      var detail =
+        "连接正常（" +
+        backendLabel +
+        "，" +
+        (data.latency_ms == null ? "-" : data.latency_ms) +
+        " ms";
+      if (data.probability != null) {
+        detail += "，示例概率 " + formatScore(data.probability);
+      }
+      detail += "）";
+      setStatus("decision-status", detail, false);
+    } catch (error) {
+      setStatus("decision-status", "测试失败：" + errorText(error), true);
+    } finally {
+      button.disabled = false;
+    }
   }
 
   async function loadStatus() {
@@ -866,7 +1039,7 @@
     }
     setStatus("overview-status", "", false);
     try {
-      await Promise.all([loadStatus(), loadStats(), loadTraces()]);
+      await Promise.all([loadStatus(), loadStats(), loadTraces(), loadDecision()]);
     } finally {
       if (button) {
         button.disabled = false;
@@ -883,6 +1056,9 @@
     $("action-filter").addEventListener("change", loadTraces);
     $("limit").addEventListener("change", loadTraces);
     $("export").addEventListener("click", exportTraces);
+    $("decision-backend").addEventListener("change", syncDecisionControls);
+    $("decision-save").addEventListener("click", saveDecision);
+    $("decision-test").addEventListener("click", testDecision);
     $("close-detail").addEventListener("click", function () {
       $("detail-panel").hidden = true;
     });
