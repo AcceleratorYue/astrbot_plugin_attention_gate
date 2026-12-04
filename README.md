@@ -2,7 +2,7 @@
 
 项目仓库：<https://github.com/AcceleratorYue/astrbot_plugin_attention_gate>
 
-AstrBot 的消息发送门控插件（v0.11.1）。它把“要不要主动接话”“什么时候真正发送”“发送前是否仍然成立”拆成三层，并可选记录完整判定链路。
+AstrBot 的消息发送门控插件（v0.11.2）。它把“要不要主动接话”“什么时候真正发送”“发送前是否仍然成立”拆成三层，并可选记录完整判定链路。
 
 ```text
 主动判定层（v0.10 语义策略）：
@@ -116,7 +116,7 @@ AstrBot 4.30 重写了原生 follow-up 的实现：
 
 ### 其它
 
-- **强制引用目标消息**：主动回复通过 `attention_quote_target` 引用候选消息；发送前复核可能按撤回策略去掉该引用。
+- **主动回复的提及方式**：`proactive_reply_mode` 可选 `none`（直接发普通消息）/ `at`（@ 目标发言者）/ `quote`（引用候选消息，默认）；发送前复核可能按撤回策略去掉引用。
 - **回复密度限制**：默认 15 分钟最多 2 次主动回复。
 - **回复后疲劳**：刚主动回复后提高接话阈值。
 - **最小用户注意力**：同一用户近期反复触发时提高门槛。
@@ -252,6 +252,15 @@ WebUI 页面依赖 AstrBot 的插件页面 bridge 与 Web API 注册能力。运
 | `send_gate_revalidate_proactive` | 主动回复出现补充消息时重新验证 |
 | `send_gate_revalidate_failure_policy` | revalidate 失败策略：`keep` / `drop` / `keep_with_guard` / `retry_once_then_drop` |
 | `send_gate_log_content` | 发送门控日志记录消息前 80 字（仅调试，默认关闭） |
+
+### 主动回复的提及方式
+
+| 字段 | 含义 |
+|---|---|
+| `proactive_reply_mode` | 主动回复如何标记目标：`none`（直接发普通消息）/ `at`（@ 目标发言者）/ `quote`（引用目标消息，默认） |
+| `quote_target_enabled` | 旧字段；仅在 `proactive_reply_mode` 缺失时作为回退，`false` 等价于 `none` |
+
+三种方式都不需要模型自己输出 `[quote]` / `[at]` 标签：插件在发送前统一插入对应消息段，提示词也会按当前方式给出说明。
 
 ### 发送前复核
 
@@ -591,6 +600,7 @@ precheck 的 LLM 二次重判（对生成期间的新消息重新调用模型判
 - 版本号升到 `0.10.0`，`metadata.yaml` 同步；0.10.1 增加私聊 follow-up capture 保护；0.10.2 让该保护适配 AstrBot 4.30 steering（窗口内拦截、窗口外放行合并）。
 - 0.11.0 新增 `decision_backend` / `decision_provider_id`：可直接使用 AstrBot「判断模型」Provider，`auto` 未配置或调用失败时回退插件自己的 Jev 服务。
 - 0.11.1 修复 WebUI 后端日志实现：改用 `astrbot.api` 的 `logger`，不再使用 Python 内置 `logging`。
+- 0.11.2 新增 `proactive_reply_mode`（none / at / quote），并让 ONNX 模型校验离开事件循环线程。
 - 版本与 AstrBot 对应：**0.10.1 仅适用于 AstrBot < 4.30**（元数据 `>=4.29,<4.30`）；**0.10.2 及以上（含 0.11.x）用于 AstrBot >= 4.30**（元数据 `>=4.30,<5`）。
 
 ### 自动迁移规则
@@ -770,7 +780,7 @@ data/plugin_data/astrbot_plugin_attention_gate/send_gate_dryrun_YYYYMMDD.jsonl
 运行日志中的诊断：
 
 ```text
-[astrbot_plugin_attention_gate] v0.11.1 已加载 | mode=... | policy=...
+[astrbot_plugin_attention_gate] v0.11.2 已加载 | mode=... | policy=...
 [astrbot_plugin_attention_gate] 判断模型: backend=... | provider=... | AstrBot 可用判断模型: ...
 send_gate handoff
 send_gate model response
@@ -844,7 +854,7 @@ AstrBot 判断模型的问题/答案转换与后端回退。
 版本：
 
 ```text
-v0.11.1
+v0.11.2
 ```
 
 ---

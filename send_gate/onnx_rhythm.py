@@ -165,7 +165,7 @@ class OnnxRhythm:
             if self._classifier is not None:
                 return self._classifier
             path = self._model_path()
-            valid = self._model_valid(path)
+            valid = await self._model_valid_async(path)
             if not valid:
                 custom = self._custom_model_path()
                 if custom is not None:
@@ -178,7 +178,7 @@ class OnnxRhythm:
                         f"ONNX 模型不完整: {path}，且已关闭自动下载。"
                     )
                 await asyncio.to_thread(self._download_all, path)
-                valid = self._model_valid(path)
+                valid = await self._model_valid_async(path)
             if not valid:
                 raise RuntimeError(f"ONNX 模型校验失败: {path}")
             self._classifier = await asyncio.to_thread(
@@ -253,7 +253,27 @@ class OnnxRhythm:
             raise RuntimeError(f"上游未返回可用的文件大小/SHA256: {url}")
         return total, digest
 
+    async def _model_valid_async(self, path: Path | None = None) -> bool:
+        """校验模型，避免在事件循环上做阻塞网络 I/O。
+
+        ``_model_valid`` 会为每个必需文件发起 HEAD/Range 请求，单文件超时
+        可达 ``send_gate_onnx_download_timeout_seconds``（默认 120 秒），直接
+        在协程里同步调用会卡住发送窗口。完整性检查是本地 stat，先同步判断，
+        只有真的需要访问上游时才转线程；自定义目录不追上游版本，直接跳过。
+        """
+
+        if not self._model_complete(path or self._model_path()):
+            return False
+        if self._custom_model_path() is not None:
+            return True
+        return bool(await asyncio.to_thread(self._model_valid, path))
+
     def _model_valid(self, path: Path | None = None) -> bool:
+        """同步校验；异步上下文中请用 ``_model_valid_async``。
+
+        ``_download_all`` 已经跑在线程里，可以直接调用本方法。
+        """
+
         root = path or self._model_path()
         if not self._model_complete(root):
             return False
@@ -414,7 +434,7 @@ class OnnxRhythm:
                             "后台下载/加载完成后自动启用"
                         )
                     return None
-                if not self._model_valid():
+                if not await self._model_valid_async():
                     self._start_warmup_if_due()
                     self._log_warning_once(
                         "ONNX 模型校验失败，后台重新下载；当前降级为纯窗口"

@@ -898,13 +898,46 @@ class PromptTests(unittest.TestCase):
         self.assertIn("不要输出 [quote]", prompt)
         self.assertIn("系统会自动引用目标消息", prompt)
 
-
-class QuoteTests(unittest.IsolatedAsyncioTestCase):
-    async def test_force_quote_target_inserts_reply(self) -> None:
-        from astrbot.api.message_components import Reply
-
+    async def test_at_mode_prompt_mentions_at(self) -> None:
         plugin = object.__new__(AttentionGatePlugin)
-        plugin.config = FakeConfig({"enable": True, "quote_target_enabled": True})
+        plugin.config = FakeConfig(
+            {"enable": True, "proactive_reply_mode": "at", "bot_names": []}
+        )
+        plugin._states = {}
+        event = FakeEvent()
+        prompt, _ = await plugin._activate(
+            event,
+            "g1",
+            {"message_id": "123", "sender_name": "张三", "content": "测试"},
+            "value(1.8)",
+        )
+        self.assertIn("系统会自动 @", prompt)
+        self.assertNotIn("不要输出 [quote]", prompt)
+
+    async def test_none_mode_prompt_has_no_reference_hint(self) -> None:
+        plugin = object.__new__(AttentionGatePlugin)
+        plugin.config = FakeConfig(
+            {"enable": True, "proactive_reply_mode": "none", "bot_names": []}
+        )
+        plugin._states = {}
+        event = FakeEvent()
+        prompt, _ = await plugin._activate(
+            event,
+            "g1",
+            {"message_id": "123", "sender_name": "张三", "content": "测试"},
+            "value(1.8)",
+        )
+        self.assertIn("不引用也不 @", prompt)
+
+
+class MentionTests(unittest.IsolatedAsyncioTestCase):
+    def _plugin(self, values: dict) -> AttentionGatePlugin:
+        plugin = object.__new__(AttentionGatePlugin)
+        plugin.config = FakeConfig({"enable": True, **values})
+        return plugin
+
+    def _event(self, payload: dict | None) -> object:
+        from astrbot.api.message_components import Reply  # noqa: F401
 
         class Result:
             def __init__(self):
@@ -912,7 +945,9 @@ class QuoteTests(unittest.IsolatedAsyncioTestCase):
 
         class Event:
             def __init__(self):
-                self.extras = {"attention_quote_target": "123456"}
+                self.extras = (
+                    {} if payload is None else {"attention_proactive_mention": payload}
+                )
                 self.result = Result()
 
             def get_extra(self, key, default=None):
@@ -921,10 +956,70 @@ class QuoteTests(unittest.IsolatedAsyncioTestCase):
             def get_result(self):
                 return self.result
 
-        event = Event()
-        await plugin.force_quote_target(event)
+        return Event()
+
+    async def test_quote_mode_inserts_reply(self) -> None:
+        from astrbot.api.message_components import Reply
+
+        plugin = self._plugin({"proactive_reply_mode": "quote"})
+        event = self._event(
+            {"mode": "quote", "message_id": "123456", "sender_id": "u1"}
+        )
+        await plugin.apply_proactive_mention(event)
         self.assertIsInstance(event.result.chain[0], Reply)
         self.assertEqual(str(event.result.chain[0].id), "123456")
+
+    async def test_at_mode_inserts_at_only(self) -> None:
+        from astrbot.api.message_components import At, Reply
+
+        plugin = self._plugin({"proactive_reply_mode": "at"})
+        event = self._event({"mode": "at", "message_id": "123456", "sender_id": "u1"})
+        await plugin.apply_proactive_mention(event)
+        self.assertIsInstance(event.result.chain[0], At)
+        self.assertEqual(str(event.result.chain[0].qq), "u1")
+        self.assertFalse(any(isinstance(comp, Reply) for comp in event.result.chain))
+
+    async def test_none_mode_leaves_plain_chain(self) -> None:
+        from astrbot.api.message_components import At, Reply
+
+        plugin = self._plugin({"proactive_reply_mode": "none"})
+        event = self._event({"mode": "none", "message_id": "1", "sender_id": "u1"})
+        await plugin.apply_proactive_mention(event)
+        self.assertEqual(len(event.result.chain), 1)
+        self.assertFalse(
+            any(isinstance(comp, (At, Reply)) for comp in event.result.chain)
+        )
+
+    async def test_missing_extra_does_nothing(self) -> None:
+        plugin = self._plugin({})
+        event = self._event(None)
+        await plugin.apply_proactive_mention(event)
+        self.assertEqual(len(event.result.chain), 1)
+
+    async def test_at_mode_without_sender_is_skipped(self) -> None:
+        from astrbot.api.message_components import At
+
+        plugin = self._plugin({"proactive_reply_mode": "at"})
+        event = self._event({"mode": "at", "message_id": "1", "sender_id": ""})
+        await plugin.apply_proactive_mention(event)
+        self.assertFalse(any(isinstance(comp, At) for comp in event.result.chain))
+
+    def test_mode_falls_back_to_legacy_switch(self) -> None:
+        self.assertEqual(self._plugin({})._proactive_reply_mode(), "quote")
+        self.assertEqual(
+            self._plugin({"quote_target_enabled": False})._proactive_reply_mode(),
+            "none",
+        )
+        self.assertEqual(
+            self._plugin(
+                {"proactive_reply_mode": "at", "quote_target_enabled": True}
+            )._proactive_reply_mode(),
+            "at",
+        )
+        self.assertEqual(
+            self._plugin({"proactive_reply_mode": "bogus"})._proactive_reply_mode(),
+            "quote",
+        )
 
 
 class StateTests(unittest.TestCase):

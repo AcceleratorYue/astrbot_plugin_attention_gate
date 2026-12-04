@@ -116,13 +116,16 @@ except ImportError:  # 兼容测试直接 import main 的场景
 decide_answers = decide_legacy
 
 PLUGIN_NAME = "astrbot_plugin_attention_gate"
-VERSION = "0.11.1"
+VERSION = "0.11.2"
 LOG = f"[{PLUGIN_NAME}]"
 
 DEFAULT_JEV_URL = "https://api.typesafe.ai/v1"
 DEFAULT_JEV_MODEL = "jev-latest"
 SYSTEMONE_SUFFIX = "/v1/systemone"
 TRIGGER_QUOTE_EXTRA = "attention_quote_target"
+TRIGGER_MENTION_EXTRA = "attention_proactive_mention"
+#: 主动回复的提及方式：不标记 / @ 目标 / 引用目标。
+PROACTIVE_REPLY_MODES = ("none", "at", "quote")
 TRIGGER_MARK_EXTRA = "attention_gate_triggered"
 ACTIVE_CANDIDATE_EXTRA = "send_gate_active_candidate"
 HOUR_SECONDS = 3600.0
@@ -785,6 +788,19 @@ class AttentionGatePlugin(Star):
 
     def _json_cfg(self, key: str, default: Any) -> Any:
         return _parse_json_value(self._cfg(key, default), default)
+
+    def _proactive_reply_mode(self) -> str:
+        """主动回复的提及方式：none / at / quote。
+
+        新配置缺失时回退旧开关 ``quote_target_enabled``，保持老配置行为。
+        """
+
+        raw = self._cfg("proactive_reply_mode", None)
+        if raw is not None:
+            mode = str(raw).strip().lower()
+            if mode in PROACTIVE_REPLY_MODES:
+                return mode
+        return "quote" if self._bool("quote_target_enabled", True) else "none"
 
     def _endpoint_url(self) -> str:
         """接受完整 SystemOne/Decision URL，也接受服务根地址。
@@ -2167,11 +2183,23 @@ class AttentionGatePlugin(Star):
             )
         else:
             prompt += "最近群聊：\n" + "\n".join(lines) + "\n"
-        prompt += (
-            "引用说明：本轮是主动回复，系统会自动引用目标消息。"
-            "不要输出 [quote]、[引用]、[reply] 或 [quote:消息ID] 等引用标签，"
-            "只输出正文。\n"
-        )
+        mode = self._proactive_reply_mode()
+        if mode == "quote":
+            prompt += (
+                "引用说明：本轮是主动回复，系统会自动引用目标消息。"
+                "不要输出 [quote]、[引用]、[reply] 或 [quote:消息ID] 等引用标签，"
+                "只输出正文。\n"
+            )
+        elif mode == "at":
+            prompt += (
+                "提及说明：本轮是主动回复，系统会自动 @ 目标发言者。"
+                "不要自己输出 [at]、[@] 或 [mention] 等标签，只输出正文。\n"
+            )
+        else:
+            prompt += (
+                "提及说明：本轮是主动回复，不引用也不 @，直接发一条普通消息。"
+                "不要输出 [quote]、[引用]、[at]、[@] 等标签，只输出正文。\n"
+            )
         return prompt + "不要长篇解释；没有表达欲就调用 keep_silent。"
 
     def _local_agent_runner(self) -> bool:
@@ -2267,8 +2295,20 @@ class AttentionGatePlugin(Star):
         }
         event.set_extra(TRIGGER_MARK_EXTRA, trigger_payload)
         event.set_extra("active_reply_triggered", trigger_payload)
-        if self._bool("quote_target_enabled", True):
-            event.set_extra(TRIGGER_QUOTE_EXTRA, str(record.get("message_id") or ""))
+        mode = self._proactive_reply_mode()
+        target_message_id = str(record.get("message_id") or "")
+        if mode != "none":
+            # 目标 ID 同时用于发送后记账与发送前复核。
+            event.set_extra(TRIGGER_QUOTE_EXTRA, target_message_id)
+        if mode != "none" or target_message_id:
+            event.set_extra(
+                TRIGGER_MENTION_EXTRA,
+                {
+                    "mode": mode,
+                    "message_id": target_message_id,
+                    "sender_id": str(record.get("sender_id") or ""),
+                },
+            )
         logger.info(
             "%s 触发主动回复: %s | %s | target=%s",
             LOG,
@@ -2567,22 +2607,35 @@ class AttentionGatePlugin(Star):
     # ------------------------------------------------------------------
 
     @filter.on_decorating_result(priority=110000)
-    async def force_quote_target(self, event: AstrMessageEvent) -> None:
-        """让主动回复自带引用能力，不再强依赖第三方引用插件补丁。"""
-        if not self._bool("enable", True) or not self._bool(
-            "quote_target_enabled", True
-        ):
+    async def apply_proactive_mention(self, event: AstrMessageEvent) -> None:
+        """按配置给主动回复加引用 / @，或保持纯文本；不依赖第三方插件。"""
+        if not self._bool("enable", True):
             return
-        target = str(event.get_extra(TRIGGER_QUOTE_EXTRA) or "").strip()
-        if not target:
+        payload = event.get_extra(TRIGGER_MENTION_EXTRA)
+        if not isinstance(payload, dict):
+            return
+        mode = str(payload.get("mode") or "")
+        if mode not in PROACTIVE_REPLY_MODES or mode == "none":
             return
         result = event.get_result()
         chain = getattr(result, "chain", None) if result else None
         if not chain:
             return
-        if any(isinstance(comp, Reply) for comp in chain):
+        target = str(payload.get("message_id") or "").strip()
+        if mode == "quote":
+            if not target:
+                return
+            if any(isinstance(comp, Reply) for comp in chain):
+                return
+            chain.insert(0, Reply(id=target, chain=[]))
             return
-        chain.insert(0, Reply(id=target, chain=[]))
+        # @ 模式：只 @ 目标发言者，不引用消息。
+        sender = str(payload.get("sender_id") or "").strip()
+        if not sender:
+            return
+        if any(isinstance(comp, At) and str(comp.qq) == sender for comp in chain):
+            return
+        chain.insert(0, At(qq=sender))
 
     @filter.on_decorating_result(priority=90000)
     async def precheck_outgoing_result(self, event: AstrMessageEvent) -> None:

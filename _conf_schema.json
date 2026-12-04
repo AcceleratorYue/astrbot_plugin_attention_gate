@@ -263,10 +263,22 @@
     "default": true,
     "hint": "开启后显式指定当前会话的聊天模型，避免 AstrBot 把插件请求路由到 functional_provider_id"
   },
+  "proactive_reply_mode": {
+    "description": "【主动节奏】主动回复的提及方式",
+    "type": "string",
+    "options": [
+      "none",
+      "at",
+      "quote"
+    ],
+    "default": "quote",
+    "hint": "none：直接发普通消息；at：@ 目标发言者；quote：引用目标消息。留空或旧配置只设置 quote_target_enabled 时按其回退"
+  },
   "quote_target_enabled": {
-    "description": "【主动节奏】主动回复强制引用目标消息",
+    "description": "【主动节奏】主动回复强制引用目标消息（旧字段）",
     "type": "bool",
-    "default": true
+    "default": true,
+    "hint": "仅在 proactive_reply_mode 缺失时作为回退；填了 proactive_reply_mode 后以它为准"
   },
   "skip_directed_messages": {
     "description": "【主动节奏】跳过明确指向别人的消息",

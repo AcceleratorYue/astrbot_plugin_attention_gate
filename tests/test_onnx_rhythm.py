@@ -6,6 +6,7 @@ import hashlib
 import io
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -157,6 +158,114 @@ class OnnxSourceTests(unittest.TestCase):
         self.assertIsNone(self.rhythm._classifier)
         # 未下载完成时不会读取其它插件目录，也不会伪造分类器。
         self.assertFalse(self.rhythm._model_complete())
+
+
+class AsyncValidationTests(unittest.IsolatedAsyncioTestCase):
+    """校验必须离开事件循环线程，否则会阻塞发送窗口。"""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.data_dir = Path(self.tmp.name) / "attention"
+        self.config = FakeConfig(
+            {
+                "send_gate_onnx_enable": True,
+                "send_gate_onnx_model_type": "normal",
+                "send_gate_onnx_auto_download": True,
+            }
+        )
+        self.rhythm = OnnxRhythm(
+            config_getter=self.config.get,
+            data_dir_getter=lambda: self.data_dir,
+            logger=FakeLogger(),
+        )
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _make_complete(self) -> Path:
+        root = self.rhythm._model_path()
+        for relative, minimum in MIN_FILE_BYTES.items():
+            target = root / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b"x" * max(minimum, 1))
+        return root
+
+    async def test_model_valid_async_runs_off_loop_thread(self) -> None:
+        self._make_complete()
+        seen: list[int] = []
+        loop_thread = threading.get_ident()
+
+        def fake_valid(path=None):
+            seen.append(threading.get_ident())
+            return True
+
+        self.rhythm._model_valid = fake_valid  # type: ignore[method-assign]
+        self.assertTrue(await self.rhythm._model_valid_async())
+        self.assertEqual(len(seen), 1)
+        self.assertNotEqual(seen[0], loop_thread)
+
+    async def test_incomplete_model_skips_network_thread(self) -> None:
+        seen: list[int] = []
+
+        def fake_valid(path=None):
+            seen.append(1)
+            return True
+
+        self.rhythm._model_valid = fake_valid  # type: ignore[method-assign]
+        self.assertFalse(await self.rhythm._model_valid_async())
+        self.assertEqual(seen, [])
+
+    async def test_custom_path_skips_remote_check(self) -> None:
+        custom = Path(self.tmp.name) / "custom"
+        self.config.values["send_gate_onnx_model_path"] = str(custom)
+        for relative, minimum in MIN_FILE_BYTES.items():
+            target = custom / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b"x" * max(minimum, 1))
+        seen: list[int] = []
+
+        def fake_valid(path=None):
+            seen.append(1)
+            return True
+
+        self.rhythm._model_valid = fake_valid  # type: ignore[method-assign]
+        self.assertTrue(await self.rhythm._model_valid_async())
+        self.assertEqual(seen, [])
+
+    async def test_score_awaits_async_validation(self) -> None:
+        self._make_complete()
+        calls: list[str] = []
+
+        async def fake_async(path=None):
+            calls.append("async")
+            return False
+
+        def fake_sync(path=None):  # 不应再被直接调用
+            calls.append("sync")
+            return True
+
+        self.rhythm._model_valid_async = fake_async  # type: ignore[method-assign]
+        self.rhythm._model_valid = fake_sync  # type: ignore[method-assign]
+        self.assertIsNone(await self.rhythm.score("你好"))
+        self.assertEqual(calls, ["async"])
+
+    async def test_ensure_ready_awaits_async_validation(self) -> None:
+        self._make_complete()
+        calls: list[str] = []
+
+        async def fake_async(path=None):
+            calls.append("async")
+            return True
+
+        self.rhythm._model_valid_async = fake_async  # type: ignore[method-assign]
+
+        def fake_load(model_path, tokenizer_path):
+            # _load_classifier 在线程里同步执行，测试替身也必须是同步函数。
+            return object()
+
+        with patch("send_gate.onnx_rhythm._load_classifier", fake_load):
+            await self.rhythm._ensure_ready()
+        self.assertEqual(calls, ["async"])
 
 
 if __name__ == "__main__":

@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.11.2 (2026-12-04)
+主动回复不再强制引用，改为可选 `none` / `at` / `quote`；修复 ONNX 校验在事件循环上阻塞的并发问题。
+
+### 主动回复
+- 新增 `proactive_reply_mode`（默认 `quote`）：`none` 直接发普通消息；`at` @ 目标发言者；`quote` 引用目标消息。
+- 旧字段 `quote_target_enabled` 保留为回退：仅在 `proactive_reply_mode` 缺失时生效。
+- 三种方式都在发送前由插件插入消息段，模型不需要输出 `[quote]` / `[at]` 标签；主动回复提示词会按当前方式给出对应说明。
+
+### 并发
+- ONNX 模型校验不再在事件循环上做阻塞网络 I/O：新增 `OnnxRhythm._model_valid_async()`，完整性检查仍走本地 stat，需要访问上游时才 `asyncio.to_thread` 调用 `_model_valid()`。
+- `_ensure_ready()` 与 `score()` 全部改为 await 异步校验，与 `_download_all()` 的线程化做法一致；自定义模型目录不做上游校验，直接跳过网络。
+
+### 测试
+- 新增主动回复提及方式测试：引用 / @ / 不加 / 缺失 extra / 旧字段回退。
+- 新增 ONNX 并发测试：校验必须离开事件循环线程、模型不完整时不发起网络、自定义目录跳过上游校验、`score()` 与 `_ensure_ready()` 均 await 异步校验。
+
 ## 0.11.1 (2026-12-04)
 修复插件 WebUI 后端的日志实现，改用 AstrBot 官方 logger。
 
