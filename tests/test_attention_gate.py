@@ -906,37 +906,45 @@ class PresenceTests(unittest.TestCase):
         from main import AttentionGatePlugin
 
         cases = {
-            "direct_bot": [self._comp("at", self.E)],
-            "quote_to_bot": [self._comp("reply", self.E)],
-            "at_one": [self._comp("at")],
-            "at_many": [self._comp("at"), self._comp("at", "20001")],
-            "quote": [self._comp("reply")],
-            "quote_with_at": [self._comp("reply"), self._comp("at")],
-            "none": [self._comp("plain")],
+            "direct_bot": ([self._comp("at", self.E)], "direct_bot"),
+            "quote_to_bot": ([self._comp("reply", self.E)], "direct_bot"),
+            "at_one": ([self._comp("at")], "at_one"),
+            "at_many": ([self._comp("at"), self._comp("at", "20001")], "at_many"),
+            "quote_bare": ([self._comp("reply")], "quote_bare"),
+            "quote_same": ([self._comp("reply"), self._comp("at")], "quote_same"),
+            "quote_mixed_other": (
+                [self._comp("reply"), self._comp("at", "20009")],
+                "quote_mixed",
+            ),
+            "quote_mixed_extra": (
+                [self._comp("reply"), self._comp("at"), self._comp("at", "20001")],
+                "quote_mixed",
+            ),
+            "none": ([self._comp("plain")], "none"),
         }
-        expect = {
-            "direct_bot": "direct_bot",
-            "quote_to_bot": "direct_bot",
-            "at_one": "at_one",
-            "at_many": "at_many",
-            "quote": "quote",
-            "quote_with_at": "quote",
-            "none": "none",
-        }
-        for name, comps in cases.items():
+        for name, (comps, expect) in cases.items():
             got = AttentionGatePlugin._presence(self._event(comps), self.E)
-            self.assertEqual(got["kind"], expect[name], name)
+            self.assertEqual(got["kind"], expect, name)
 
-    def test_reply_wins_over_at(self) -> None:
-        """引用带 @（QQ 默认）应归为引用，而不是裸 @。"""
+    def test_quote_same_is_weak_directed(self) -> None:
+        """引用 + @ 同一个人只是弱指定，不是裸 @。"""
 
         from main import AttentionGatePlugin
 
         got = AttentionGatePlugin._presence(
             self._event([self._comp("reply"), self._comp("at")]), self.E
         )
-        self.assertEqual(got["kind"], "quote")
-        self.assertTrue(got["quoted_other"])
+        self.assertTrue(got["weak_directed"])
+        self.assertEqual(got["quoted_id"], "20000")
+
+    def test_quote_mixed_is_not_weak(self) -> None:
+        from main import AttentionGatePlugin
+
+        got = AttentionGatePlugin._presence(
+            self._event([self._comp("reply"), self._comp("at", "20009")]), self.E
+        )
+        self.assertFalse(got["weak_directed"])
+        self.assertEqual(got["kind"], "quote_mixed")
 
     def test_at_count(self) -> None:
         from main import AttentionGatePlugin
@@ -950,10 +958,15 @@ class PresenceTests(unittest.TestCase):
         plugin = object.__new__(AttentionGatePlugin)
         plugin.config = FakeConfig({"skip_directed_messages": True})
         self.assertTrue(plugin._should_skip_presence({"kind": "at_one"}))
-        for kind in ("at_many", "quote", "none", "direct_bot"):
-            self.assertFalse(
-                plugin._should_skip_presence({"kind": kind}), kind
-            )
+        for kind in (
+            "at_many",
+            "quote_same",
+            "quote_mixed",
+            "quote_bare",
+            "none",
+            "direct_bot",
+        ):
+            self.assertFalse(plugin._should_skip_presence({"kind": kind}), kind)
 
     def test_master_switch_and_single_switch(self) -> None:
         plugin = object.__new__(AttentionGatePlugin)
@@ -979,6 +992,20 @@ class PresenceTests(unittest.TestCase):
         self.assertEqual(state["presence"]["kind"], "at_many")
         self.assertEqual(state["presence"]["at_other_count"], 3)
         self.assertIn("发起话题", state["presence"]["hint"])
+
+    def test_state_hints_for_quote_variants(self) -> None:
+        from main import AttentionGatePlugin
+
+        cases = {
+            "quote_same": "弱指定",
+            "quote_mixed": "发问或讨论",
+            "quote_bare": "泛回复",
+        }
+        for kind, needle in cases.items():
+            view = AttentionGatePlugin._presence_view(
+                {"sender_id": "20000", "presence": {"kind": kind}}, "g"
+            )
+            self.assertIn(needle, view["hint"], kind)
 
 
 class PromptTests(unittest.TestCase):
