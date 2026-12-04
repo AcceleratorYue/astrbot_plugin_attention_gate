@@ -26,7 +26,7 @@ from observability import web_api  # noqa: E402
 from observability.trace_store import TraceStore  # noqa: E402
 
 PLUGIN_NAME = "astrbot_plugin_attention_gate"
-VERSION = "0.11.2"
+VERSION = "0.11.3"
 
 
 def route_path(suffix: str) -> str:

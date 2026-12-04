@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -156,7 +157,9 @@ class HandlerTests(unittest.IsolatedAsyncioTestCase):
             requests.append(request)
 
         self.assertEqual(len(requests), 1)
-        self.assertEqual(event.get_extra("attention_quote_target"), "123456")
+        # auto 模式不强制引用：只记账目标 ID，交给模型自己选形式。
+        self.assertEqual(event.get_extra("attention_proactive_target"), "123456")
+        self.assertIsNone(event.get_extra("attention_quote_target"))
         self.assertTrue(event.get_extra("active_reply_triggered"))
         state = plugin._state("123456789")
         self.assertGreater(state["cooldown_until"], 0)
@@ -881,12 +884,27 @@ class ProviderSelectionTests(unittest.IsolatedAsyncioTestCase):
 
 
 class PromptTests(unittest.TestCase):
-    def test_dispatch_prompt_forbids_quote_tags(self) -> None:
+    def test_auto_prompt_lets_model_choose_form(self) -> None:
+        plugin = object.__new__(AttentionGatePlugin)
+        plugin.config = FakeConfig({"prompt_context_mode": "full", "context_window": 5})
+        prompt = plugin._dispatch_prompt(
+            "123456789",
+            {"buffer": []},
+            {"message_id": "123", "sender_name": "张三", "content": "测试"},
+            "value(1.8)",
+        )
+        self.assertIn("自己判断用哪种形式", prompt)
+        self.assertIn("[quote]", prompt)
+        self.assertIn("[at:张三]", prompt)
+        self.assertNotIn("不要输出 [quote]", prompt)
+
+    def test_locked_quote_prompt_forbids_tags(self) -> None:
         plugin = object.__new__(AttentionGatePlugin)
         plugin.config = FakeConfig(
             {
                 "prompt_context_mode": "full",
                 "context_window": 5,
+                "proactive_reply_mode": "quote",
             }
         )
         prompt = plugin._dispatch_prompt(
@@ -897,6 +915,32 @@ class PromptTests(unittest.TestCase):
         )
         self.assertIn("不要输出 [quote]", prompt)
         self.assertIn("系统会自动引用目标消息", prompt)
+
+    def test_auto_prompt_reminds_after_quote_streak(self) -> None:
+        plugin = object.__new__(AttentionGatePlugin)
+        plugin.config = FakeConfig({"prompt_context_mode": "full", "context_window": 5})
+        prompt = plugin._dispatch_prompt(
+            "123456789",
+            {"buffer": [], "consecutive_quote": 3, "consecutive_quote_at": time.time()},
+            {"message_id": "123", "sender_name": "张三", "content": "测试"},
+            "value(1.8)",
+        )
+        self.assertIn("这条可以不加引用", prompt)
+
+    def test_auto_prompt_counts_intervening_messages(self) -> None:
+        plugin = object.__new__(AttentionGatePlugin)
+        plugin.config = FakeConfig({"prompt_context_mode": "full", "context_window": 5})
+        buffer = [
+            {"message_id": "123", "ts": 1.0, "content": "测试"},
+            {"message_id": "124", "ts": 2.0, "content": "插话"},
+        ]
+        prompt = plugin._dispatch_prompt(
+            "123456789",
+            {"buffer": buffer},
+            buffer[0],
+            "value(1.8)",
+        )
+        self.assertIn("已经有 1 条别人插话", prompt)
 
     async def test_at_mode_prompt_mentions_at(self) -> None:
         plugin = object.__new__(AttentionGatePlugin)
@@ -1005,10 +1049,11 @@ class MentionTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any(isinstance(comp, At) for comp in event.result.chain))
 
     def test_mode_falls_back_to_legacy_switch(self) -> None:
-        self.assertEqual(self._plugin({})._proactive_reply_mode(), "quote")
+        # 新配置缺省即 auto：模型自选，不强制任何形式。
+        self.assertEqual(self._plugin({})._proactive_reply_mode(), "auto")
         self.assertEqual(
-            self._plugin({"quote_target_enabled": False})._proactive_reply_mode(),
-            "none",
+            self._plugin({"proactive_reply_mode": "auto"})._proactive_reply_mode(),
+            "auto",
         )
         self.assertEqual(
             self._plugin(
@@ -1016,9 +1061,23 @@ class MentionTests(unittest.IsolatedAsyncioTestCase):
             )._proactive_reply_mode(),
             "at",
         )
+        # 非法值回退旧开关：旧字段开=quote，关=none。
+        self.assertEqual(
+            self._plugin(
+                {"proactive_reply_mode": "bogus", "quote_target_enabled": True}
+            )._proactive_reply_mode(),
+            "quote",
+        )
+        # 旧字段未配置时按旧默认（开）处理。
         self.assertEqual(
             self._plugin({"proactive_reply_mode": "bogus"})._proactive_reply_mode(),
             "quote",
+        )
+        self.assertEqual(
+            self._plugin(
+                {"proactive_reply_mode": "bogus", "quote_target_enabled": False}
+            )._proactive_reply_mode(),
+            "none",
         )
 
 

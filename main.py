@@ -116,7 +116,7 @@ except ImportError:  # 兼容测试直接 import main 的场景
 decide_answers = decide_legacy
 
 PLUGIN_NAME = "astrbot_plugin_attention_gate"
-VERSION = "0.11.2"
+VERSION = "0.11.3"
 LOG = f"[{PLUGIN_NAME}]"
 
 DEFAULT_JEV_URL = "https://api.typesafe.ai/v1"
@@ -124,8 +124,14 @@ DEFAULT_JEV_MODEL = "jev-latest"
 SYSTEMONE_SUFFIX = "/v1/systemone"
 TRIGGER_QUOTE_EXTRA = "attention_quote_target"
 TRIGGER_MENTION_EXTRA = "attention_proactive_mention"
-#: 主动回复的提及方式：不标记 / @ 目标 / 引用目标。
-PROACTIVE_REPLY_MODES = ("none", "at", "quote")
+#: 本轮主动回复的目标消息 ID，仅用于记账与发送前复核。
+TRIGGER_TARGET_EXTRA = "attention_proactive_target"
+#: 主动回复的提及方式：模型自选 / 不标记 / @ 目标 / 引用目标。
+PROACTIVE_REPLY_MODES = ("auto", "none", "at", "quote")
+#: auto 模式下连续多少条引用且无人插话时，提醒模型可以不必再引用。
+AUTO_QUOTE_REMINDER_AFTER = 2
+#: 区分“没配置”和“配置成空值”。
+_UNSET = object()
 TRIGGER_MARK_EXTRA = "attention_gate_triggered"
 ACTIVE_CANDIDATE_EXTRA = "send_gate_active_candidate"
 HOUR_SECONDS = 3600.0
@@ -790,16 +796,20 @@ class AttentionGatePlugin(Star):
         return _parse_json_value(self._cfg(key, default), default)
 
     def _proactive_reply_mode(self) -> str:
-        """主动回复的提及方式：none / at / quote。
+        """主动回复的提及方式：auto（默认）/ none / at / quote。
 
-        新配置缺失时回退旧开关 ``quote_target_enabled``，保持老配置行为。
+        ``auto`` 由模型自己按上下文决定，不强制任何形式。显式配置成
+        ``quote`` / ``at`` / ``none`` 时退化为锁定单一形式。
         """
 
-        raw = self._cfg("proactive_reply_mode", None)
-        if raw is not None:
-            mode = str(raw).strip().lower()
-            if mode in PROACTIVE_REPLY_MODES:
-                return mode
+        raw = self._cfg("proactive_reply_mode", _UNSET)
+        if raw is _UNSET or raw is None:
+            # 没配置过就是新默认 auto，不锁任何形式。
+            return "auto"
+        mode = str(raw).strip().lower()
+        if mode in PROACTIVE_REPLY_MODES:
+            return mode
+        # 填了非法值时退回旧开关：开=quote，关=none。
         return "quote" if self._bool("quote_target_enabled", True) else "none"
 
     def _endpoint_url(self) -> str:
@@ -1016,6 +1026,8 @@ class AttentionGatePlugin(Star):
                 "last_bot_reply": "",
                 "active_candidate_pending": None,
                 "sent_targets": deque(maxlen=50),
+                "consecutive_quote": 0,
+                "consecutive_quote_at": 0.0,
             }
             self._states[group_id] = state
         return state
@@ -2184,7 +2196,9 @@ class AttentionGatePlugin(Star):
         else:
             prompt += "最近群聊：\n" + "\n".join(lines) + "\n"
         mode = self._proactive_reply_mode()
-        if mode == "quote":
+        if mode == "auto":
+            prompt += self._auto_mention_hint(state, target, group_id)
+        elif mode == "quote":
             prompt += (
                 "引用说明：本轮是主动回复，系统会自动引用目标消息。"
                 "不要输出 [quote]、[引用]、[reply] 或 [quote:消息ID] 等引用标签，"
@@ -2201,6 +2215,57 @@ class AttentionGatePlugin(Star):
                 "不要输出 [quote]、[引用]、[at]、[@] 等标签，只输出正文。\n"
             )
         return prompt + "不要长篇解释；没有表达欲就调用 keep_silent。"
+
+    def _auto_mention_hint(
+        self,
+        state: dict[str, Any],
+        target: dict[str, Any],
+        group_id: str,
+    ) -> str:
+        """auto 模式：只陈述事实和判断顺序，形式由模型自己选。"""
+
+        sender_name = str(target.get("sender_name") or "").strip()
+        sender_id = str(target.get("sender_id") or "").strip()
+        who = sender_name or sender_id or "对方"
+        parts = [
+            "形式说明：本轮是主动回复。你要回的是 ",
+            f"「{who}」",
+        ]
+        if sender_id and sender_id != sender_name:
+            parts.append(f"（QQ {sender_id}）")
+        parts.append(" 的那条消息。\n")
+        parts.append(
+            "自己判断用哪种形式，按顺序过一遍：\n"
+            f"1. 目标后面已经插进了别人的话、或隔了一会儿才回 → 用 [quote] 引用{who}那条；\n"
+            f"2. 要把{who}叫过来、催一句、点名确认，或回应的人不是当前发言人 "
+            "→ 用 [at] 或 [at:" + who + "]；\n"
+            "3. 对方刚说完、你紧接着在聊，什么都没加就直接发。\n"
+            "引用和 @ 可以叠加，但同一个对象不必两个都写。"
+            "标签写在这条消息最前面，发出去会被系统吃掉，正文里不要解释。\n"
+        )
+        try:
+            unread = [
+                item
+                for item in self._buffer_after(state, target)
+                if not item.get("is_self") and not item.get("is_bot")
+            ]
+        except Exception:  # noqa: BLE001
+            unread = []
+        if unread:
+            parts.append(
+                f"（目标之后已经有 {len(unread)} 条别人插话，引用几乎必要。）\n"
+            )
+        streak = _as_int(state.get("consecutive_quote"), 0, 0)
+        last_at = _as_float(state.get("consecutive_quote_at"), 0.0)
+        if last_at and time.time() - last_at > 1800:
+            # 隔了半小时以上的旧计数不再用来提醒。
+            streak = 0
+        if streak >= AUTO_QUOTE_REMINDER_AFTER and not unread:
+            parts.append(
+                f"（连续 {streak} 条主动回复都用了引用，中间没人插话；"
+                "这条可以不加引用。）\n"
+            )
+        return "".join(parts)
 
     def _local_agent_runner(self) -> bool:
         """只有 local agent runner 会触发 OnWaitingLLMRequest。"""
@@ -2297,10 +2362,13 @@ class AttentionGatePlugin(Star):
         event.set_extra("active_reply_triggered", trigger_payload)
         mode = self._proactive_reply_mode()
         target_message_id = str(record.get("message_id") or "")
-        if mode != "none":
-            # 目标 ID 同时用于发送后记账与发送前复核。
+        # 目标 ID 始终记账：发送后写入 sent_targets，发送前复核按它取快照。
+        event.set_extra(TRIGGER_TARGET_EXTRA, target_message_id)
+        if mode == "quote":
+            # smart_reply_tag 识别该 extra 并强制引用；auto 不能设，否则会被强制。
             event.set_extra(TRIGGER_QUOTE_EXTRA, target_message_id)
-        if mode != "none" or target_message_id:
+        if mode in ("quote", "at"):
+            # 只有锁定形式时才由本插件插入消息段；auto 交给模型输出的标签。
             event.set_extra(
                 TRIGGER_MENTION_EXTRA,
                 {
@@ -2606,16 +2674,45 @@ class AttentionGatePlugin(Star):
     # 机器人自己的发言写回缓冲，供 continuation 判断
     # ------------------------------------------------------------------
 
+    def _track_mention_streak(self, event: AstrMessageEvent) -> None:
+        """记录本插件发出的回复是否带引用，供 auto 模式提醒使用。"""
+
+        try:
+            group_id = str(event.get_group_id() or "")
+        except Exception:  # noqa: BLE001
+            return
+        state = self._states.get(group_id) if group_id else None
+        if state is None:
+            return
+        result = event.get_result()
+        chain = getattr(result, "chain", None) if result else None
+        if not chain:
+            return
+        if any(isinstance(comp, Reply) for comp in chain):
+            state["consecutive_quote"] = (
+                _as_int(state.get("consecutive_quote"), 0, 0) + 1
+            )
+            state["consecutive_quote_at"] = time.time()
+        else:
+            state["consecutive_quote"] = 0
+            state["consecutive_quote_at"] = 0.0
+
     @filter.on_decorating_result(priority=110000)
     async def apply_proactive_mention(self, event: AstrMessageEvent) -> None:
-        """按配置给主动回复加引用 / @，或保持纯文本；不依赖第三方插件。"""
+        """按配置给主动回复加引用 / @，或保持纯文本；不依赖第三方插件。
+
+        该 hook 排在 smart_reply_tag(100000) 之后，所以 auto 模式下也能看到
+        模型最终选择的形式，用来统计连续引用次数。
+        """
+
         if not self._bool("enable", True):
             return
+        self._track_mention_streak(event)
         payload = event.get_extra(TRIGGER_MENTION_EXTRA)
         if not isinstance(payload, dict):
             return
         mode = str(payload.get("mode") or "")
-        if mode not in PROACTIVE_REPLY_MODES or mode == "none":
+        if mode not in PROACTIVE_REPLY_MODES or mode == "none" or mode == "auto":
             return
         result = event.get_result()
         chain = getattr(result, "chain", None) if result else None
@@ -2779,7 +2876,7 @@ class AttentionGatePlugin(Star):
         if not text:
             return
         state = self._state(group_id)
-        target = str(event.get_extra(TRIGGER_QUOTE_EXTRA) or "").strip()
+        target = str(event.get_extra(TRIGGER_TARGET_EXTRA) or "").strip()
         if target:
             state["sent_targets"].append(target)
         trace_id = str(event.get_extra("attention_trace_id") or "")

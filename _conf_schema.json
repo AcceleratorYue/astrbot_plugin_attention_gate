@@ -267,12 +267,13 @@
     "description": "【主动节奏】主动回复的提及方式",
     "type": "string",
     "options": [
+      "auto",
       "none",
       "at",
       "quote"
     ],
-    "default": "quote",
-    "hint": "none：直接发普通消息；at：@ 目标发言者；quote：引用目标消息。留空或旧配置只设置 quote_target_enabled 时按其回退"
+    "default": "auto",
+    "hint": "auto（默认）：由模型按上下文自己决定引用、@ 或直接发；none / at / quote 为锁定单一形式的强制模式。旧配置只设 quote_target_enabled 时按它回退"
   },
   "quote_target_enabled": {
     "description": "【主动节奏】主动回复强制引用目标消息（旧字段）",
