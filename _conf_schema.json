@@ -282,9 +282,16 @@
     "hint": "仅在 proactive_reply_mode 缺失时作为回退；填了 proactive_reply_mode 后以它为准"
   },
   "skip_directed_messages": {
-    "description": "【主动节奏】跳过明确指向别人的消息",
+    "description": "【主动节奏】跳过指向别人的消息（总开关）",
     "type": "bool",
-    "default": true
+    "default": true,
+    "hint": "关闭后所有带 @/引用 的消息都交给 Jev 判断"
+  },
+  "skip_single_at_messages": {
+    "description": "【主动节奏】跳过裸 @ 单人他人的消息",
+    "type": "bool",
+    "default": true,
+    "hint": "单人 @ 多数是单方面交流或通知；取消勾选可让这类消息也进入判断。裸 @ 多人、引用别人的消息始终进入判断"
   },
   "active_reply_settle_seconds": {
     "description": "【主动节奏】主动判断等待秒数",

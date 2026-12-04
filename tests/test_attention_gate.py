@@ -883,6 +883,104 @@ class ProviderSelectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(event.extras["selected_provider"], "main/model")
 
 
+class PresenceTests(unittest.TestCase):
+    """@ / 引用要按「裸@单人 / 裸@多人 / 引用」分开，不能一概而论。"""
+
+    E = "10000"  # bot 自己
+
+    def _event(self, comps):
+        event = FakeEvent()
+        event._messages = comps
+        return event
+
+    def _comp(self, kind, qq="20000"):
+        from astrbot.api.message_components import At, Plain, Reply
+
+        if kind == "at":
+            return At(qq=qq)
+        if kind == "reply":
+            return Reply(id="1", chain=[], sender_id=qq)
+        return Plain("x")
+
+    def test_classification(self) -> None:
+        from main import AttentionGatePlugin
+
+        cases = {
+            "direct_bot": [self._comp("at", self.E)],
+            "quote_to_bot": [self._comp("reply", self.E)],
+            "at_one": [self._comp("at")],
+            "at_many": [self._comp("at"), self._comp("at", "20001")],
+            "quote": [self._comp("reply")],
+            "quote_with_at": [self._comp("reply"), self._comp("at")],
+            "none": [self._comp("plain")],
+        }
+        expect = {
+            "direct_bot": "direct_bot",
+            "quote_to_bot": "direct_bot",
+            "at_one": "at_one",
+            "at_many": "at_many",
+            "quote": "quote",
+            "quote_with_at": "quote",
+            "none": "none",
+        }
+        for name, comps in cases.items():
+            got = AttentionGatePlugin._presence(self._event(comps), self.E)
+            self.assertEqual(got["kind"], expect[name], name)
+
+    def test_reply_wins_over_at(self) -> None:
+        """引用带 @（QQ 默认）应归为引用，而不是裸 @。"""
+
+        from main import AttentionGatePlugin
+
+        got = AttentionGatePlugin._presence(
+            self._event([self._comp("reply"), self._comp("at")]), self.E
+        )
+        self.assertEqual(got["kind"], "quote")
+        self.assertTrue(got["quoted_other"])
+
+    def test_at_count(self) -> None:
+        from main import AttentionGatePlugin
+
+        got = AttentionGatePlugin._presence(
+            self._event([self._comp("at"), self._comp("at", "20001")]), self.E
+        )
+        self.assertEqual(got["at_others"], 2)
+
+    def test_skip_only_single_bare_at(self) -> None:
+        plugin = object.__new__(AttentionGatePlugin)
+        plugin.config = FakeConfig({"skip_directed_messages": True})
+        self.assertTrue(plugin._should_skip_presence({"kind": "at_one"}))
+        for kind in ("at_many", "quote", "none", "direct_bot"):
+            self.assertFalse(
+                plugin._should_skip_presence({"kind": kind}), kind
+            )
+
+    def test_master_switch_and_single_switch(self) -> None:
+        plugin = object.__new__(AttentionGatePlugin)
+        plugin.config = FakeConfig({"skip_directed_messages": False})
+        self.assertFalse(plugin._should_skip_presence({"kind": "at_one"}))
+
+        plugin.config = FakeConfig(
+            {"skip_directed_messages": True, "skip_single_at_messages": False}
+        )
+        self.assertFalse(plugin._should_skip_presence({"kind": "at_one"}))
+
+    def test_state_carries_presence_facts(self) -> None:
+        plugin = object.__new__(AttentionGatePlugin)
+        plugin.config = FakeConfig({"context_window": 5})
+        plugin._states = {}
+        target = {
+            "message_id": "123",
+            "sender_name": "张三",
+            "content": "测试",
+            "presence": {"kind": "at_many", "at_others": 3, "quoted_other": False},
+        }
+        state = plugin._build_state(FakeEvent(), "g", {"buffer": []}, target)
+        self.assertEqual(state["presence"]["kind"], "at_many")
+        self.assertEqual(state["presence"]["at_other_count"], 3)
+        self.assertIn("发起话题", state["presence"]["hint"])
+
+
 class PromptTests(unittest.TestCase):
     def test_auto_prompt_lets_model_choose_form(self) -> None:
         plugin = object.__new__(AttentionGatePlugin)

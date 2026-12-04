@@ -116,7 +116,7 @@ except ImportError:  # 兼容测试直接 import main 的场景
 decide_answers = decide_legacy
 
 PLUGIN_NAME = "astrbot_plugin_attention_gate"
-VERSION = "0.11.3"
+VERSION = "0.11.4"
 LOG = f"[{PLUGIN_NAME}]"
 
 DEFAULT_JEV_URL = "https://api.typesafe.ai/v1"
@@ -181,10 +181,10 @@ DEFAULT_QUESTIONS: dict[str, Any] = {
     },
     "is_directed_elsewhere": {
         "type": "noul",
-        "instructions": "目标消息是否明确在跟另一个具体的人或另一个 Bot 说话，而不是对群聊整体说？必须能从上下文指出具体对象。",
+        "instructions": "目标消息是否明确只对另一个具体的人或另一个 Bot 说话，而不是对群聊整体说？看 state.presence：裸@单人最常见单方面交流；裸@多人可能是发起话题；引用只是在接某句话，本身不算只对某人。",
         "criteria": {
-            "true": "一对一互聊、回应某个群友、叫某个群友的名字、指挥另一个 Bot；其他人插话会打断对话",
-            "false": "面向群聊的感叹、玩梗、开放话题，谁接都自然；只是泛泛用“你/大家”，或明确在对当前机器人说话",
+            "true": "只 @ 了单个他人且没有引用、内容是一问一答或通知；或一对一互聊、指挥另一个 Bot；插话会打断对话",
+            "false": "面向群聊的感叹、玩梗、开放话题、@ 了多个人组织讨论；引用别人的话但没有只对某人；只是泛泛用“你/大家”",
         },
     },
     "has_reply_hook": {
@@ -1194,19 +1194,74 @@ class AttentionGatePlugin(Star):
         return False
 
     @staticmethod
-    def _directed_elsewhere(event: AstrMessageEvent, self_id: str) -> bool:
+    def _presence(event: AstrMessageEvent, self_id: str) -> dict[str, Any]:
+        """把「这条消息指向谁」拆成可判定的形态。
+
+        QQ 的引用默认会附带 @，所以引用与 @ 要分开看：
+
+        - ``at_one``：裸 @ 单个他人，多数是单方面交流或通知，噪声最大；
+        - ``at_many``：裸 @ 多个他人，可能是发起话题或组织讨论，需判断；
+        - ``quote``：引用了别人（带不带 @ 都一样），是在接某句具体的话；
+        - ``direct_bot``：@ 或引用当前机器人；
+        - ``none``：没有指向标记。
+        """
+
+        at_others = 0
+        at_bot = False
+        quoted_other = False
+        quoted_bot = False
         try:
             for comp in event.get_messages() or []:
-                if isinstance(comp, At) and str(comp.qq) != self_id:
-                    return True
-                if (
-                    isinstance(comp, Reply)
-                    and str(getattr(comp, "sender_id", "")) != self_id
-                ):
-                    return True
-        except Exception:
+                if isinstance(comp, At):
+                    if str(comp.qq) == self_id:
+                        at_bot = True
+                    else:
+                        at_others += 1
+                elif isinstance(comp, Reply):
+                    if str(getattr(comp, "sender_id", "")) == self_id:
+                        quoted_bot = True
+                    else:
+                        quoted_other = True
+        except Exception:  # noqa: BLE001
+            pass
+        if at_bot or quoted_bot:
+            kind = "direct_bot"
+        elif quoted_other:
+            kind = "quote"
+        elif at_others >= 2:
+            kind = "at_many"
+        elif at_others == 1:
+            kind = "at_one"
+        else:
+            kind = "none"
+        return {
+            "kind": kind,
+            "at_others": at_others,
+            "at_bot": at_bot,
+            "quoted_other": quoted_other,
+            "quoted_bot": quoted_bot,
+        }
+
+    def _should_skip_presence(self, presence: dict[str, Any]) -> bool:
+        """只有低意义噪声才由规则直接跳过，其余交给 Jev。
+
+        单 @ 他人基本是单方面对话或通知，跳过；多 @ 可能是话题发起，
+        引用别人是在接话，两者都要判。
+        """
+
+        if not self._bool("skip_directed_messages", True):
             return False
+        kind = str(presence.get("kind") or "")
+        if kind == "at_one":
+            return self._bool("skip_single_at_messages", True)
         return False
+
+    @staticmethod
+    def _directed_elsewhere(event: AstrMessageEvent, self_id: str) -> bool:
+        """兼容旧调用：任何指向别人的标记都返回 True。"""
+
+        presence = AttentionGatePlugin._presence(event, self_id)
+        return presence["kind"] in ("at_one", "at_many", "quote")
 
     def _continuation(self, state: dict[str, Any], sender_id: str) -> bool:
         last = _as_float(state.get("last_bot_at"), 0.0)
@@ -1332,6 +1387,24 @@ class AttentionGatePlugin(Star):
                     for item in (target.get("batch") or [])
                     if isinstance(item, dict)
                 ],
+            },
+            "presence": {
+                "kind": str((target.get("presence") or {}).get("kind") or "none"),
+                "at_other_count": _as_int(
+                    (target.get("presence") or {}).get("at_others"), 0, 0
+                ),
+                "quoted_other": bool(
+                    (target.get("presence") or {}).get("quoted_other", False)
+                ),
+                "hint": (
+                    "裸@单人，多半是单方面交流"
+                    if (target.get("presence") or {}).get("kind") == "at_one"
+                    else "裸@多人，可能是发起话题或讨论"
+                    if (target.get("presence") or {}).get("kind") == "at_many"
+                    else "引用别人的具体发言，是在接话"
+                    if (target.get("presence") or {}).get("kind") == "quote"
+                    else "没有指向标记"
+                ),
             },
             "continuation": "yes" if continuation else "no",
             "idle_state": {
@@ -2428,9 +2501,9 @@ class AttentionGatePlugin(Star):
             record["is_bot"] = True
             self._append_buffer(group_id, record)
             return
-        if self._directed_elsewhere(event, self_id) and self._bool(
-            "skip_directed_messages", True
-        ):
+        presence = self._presence(event, self_id)
+        record["presence"] = presence
+        if self._should_skip_presence(presence):
             self._append_buffer(group_id, record)
             return
 
