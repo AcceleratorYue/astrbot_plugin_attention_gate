@@ -12,7 +12,7 @@ desc: >-
   （system_one_decision / openai_decision）替代插件内的 Jev 地址、Key 和模型。
   本版用于 AstrBot 4.30 及以上；AstrBot 4.29 及以下请使用 0.10.1。
   不依赖其它发送门控插件的目录、状态或模型。
-version: 0.11.6
+version: 0.11.7
 author: AcceleratorYue
 repo: https://github.com/AcceleratorYue/astrbot_plugin_attention_gate
 social_link: https://github.com/AcceleratorYue
