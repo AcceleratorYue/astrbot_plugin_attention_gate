@@ -2,7 +2,7 @@
 
 项目仓库：<https://github.com/AcceleratorYue/astrbot_plugin_attention_gate>
 
-AstrBot 的消息发送门控插件（v0.11.5）。它把“要不要主动接话”“什么时候真正发送”“发送前是否仍然成立”拆成三层，并可选记录完整判定链路。
+AstrBot 的消息发送门控插件（v0.11.6）。它把“要不要主动接话”“什么时候真正发送”“发送前是否仍然成立”拆成三层，并可选记录完整判定链路。
 
 ```text
 主动判定层（v0.10 语义策略）：
@@ -263,6 +263,26 @@ WebUI 页面依赖 AstrBot 的插件页面 bridge 与 Web API 注册能力。运
 `auto` 模式下插件只把目标发言人、目标消息 ID、目标之后有没有别人插话作为事实注入，并给出「引用」与「@」的分工和判断顺序，形式由模型的标签决定；模型什么都不写就是普通消息。锁定模式则由插件直接插入消息段，并提示模型不要重复写标签。
 
 连续多条引用且无人插话时，`auto` 会额外提醒一次「这条可以不加引用」，避免引用惯性。
+
+### 候选池（突发消息排序）
+
+同一时间窗里多条消息同时到达时，旧行为是「先到先得占住冷却、其余静默丢弃」。候选池把它们放进同一窗口，本地零模型调用打分后只放行一条。
+
+| 字段 | 含义 |
+|---|---|
+| `candidate_pool_mode` | `off`（默认）/ `shadow`（只记录不拦截）/ `enforce`（只放行 top1） |
+| `candidate_pool_groups` | enforce 生效群，留空=全部群 |
+| `candidate_pool_window_seconds` | 收集窗口，默认 8 秒 |
+| `candidate_pool_max` | 窗口内最多收集条数，默认 8 |
+| `candidate_pool_merge_seconds` | 同发送者合并窗口，默认 6 秒；设 0 关闭合并 |
+| `candidate_pool_override_margin` | 覆盖先到所需的最小分差，默认 0.5；设 0 表示始终按排序覆盖 |
+
+打分只用零成本信号：关键词命中、冲动钩子、被点名、引用形态、文本长度、图片。两条规则避免噪声：
+
+- **同发送者合并**：同一人在合并窗口内连发的消息合并成一个候选再评分，避免「前半句」「后半句」互相竞争；
+- **覆盖护栏**：分差不到阈值且无强信号时保留先到那条，只有明显更优才替换。
+
+结算异常与等待超时都只放行先到消息，不会让多条同时进入后续判定。`off` 与 `shadow` 不改变任何派发行为。
 
 ### 发送前复核
 
@@ -606,6 +626,7 @@ precheck 的 LLM 二次重判（对生成期间的新消息重新调用模型判
 - 0.11.3 把 `proactive_reply_mode` 默认改为 `auto`：主动回复不再强制引用，交回模型判断。
 - 0.11.4 把「指向别人」拆成裸@单人 / 裸@多人 / 引用三类：只跳过第一种。
 - 0.11.5 再把引用细分为引用+@同一人（弱指定）/ 引用+@他人（讨论）/ 裸引用（泛回复）。
+- 0.11.6 新增候选池（突发消息排序），并修复 Jev 输入预算与合并图片丢失。
 - 版本与 AstrBot 对应：**0.10.1 仅适用于 AstrBot < 4.30**（元数据 `>=4.29,<4.30`）；**0.10.2 及以上（含 0.11.x）用于 AstrBot >= 4.30**（元数据 `>=4.30,<5`）。
 
 ### 自动迁移规则
@@ -785,7 +806,7 @@ data/plugin_data/astrbot_plugin_attention_gate/send_gate_dryrun_YYYYMMDD.jsonl
 运行日志中的诊断：
 
 ```text
-[astrbot_plugin_attention_gate] v0.11.5 已加载 | mode=... | policy=...
+[astrbot_plugin_attention_gate] v0.11.6 已加载 | mode=... | policy=...
 [astrbot_plugin_attention_gate] 判断模型: backend=... | provider=... | AstrBot 可用判断模型: ...
 send_gate handoff
 send_gate model response
@@ -859,7 +880,7 @@ AstrBot 判断模型的问题/答案转换与后端回退。
 版本：
 
 ```text
-v0.11.5
+v0.11.6
 ```
 
 ---

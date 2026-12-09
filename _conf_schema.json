@@ -100,8 +100,8 @@
   "jev_max_state_chars": {
     "description": "【Jev】Jev 状态最大字符数",
     "type": "int",
-    "default": 12000,
-    "hint": "超过后自动裁剪最近对话/未回复/批次，避免上游 422 输入过长"
+    "default": 10000,
+    "hint": "state 的硬上限；实际预算取它与「合计预算 - 问题体积」的较小值"
   },
   "decision_backend": {
     "description": "【判断模型】判断后端",
@@ -292,6 +292,39 @@
     "type": "bool",
     "default": true,
     "hint": "单人 @ 多数是单方面交流或通知；取消勾选可让这类消息也进入判断。裸 @ 多人、引用别人的消息始终进入判断"
+  },
+  "candidate_pool_mode": {
+    "description": "【实验】候选池（突发消息排序）",
+    "type": "string",
+    "options": [
+      "off",
+      "shadow",
+      "enforce"
+    ],
+    "default": "off",
+    "hint": "off 关闭；shadow 只记录「若按池内排序会选谁」；enforce 只放行池选 top1，其余静默（建议先用 candidate_pool_groups 单群灰度）"
+  },
+  "candidate_pool_window_seconds": {
+    "description": "【实验】候选池窗口（秒）",
+    "type": "float",
+    "default": 8.0
+  },
+  "candidate_pool_max": {
+    "description": "【实验】候选池最多收集条数",
+    "type": "int",
+    "default": 8
+  },
+  "candidate_pool_override_margin": {
+    "description": "【实验】候选池覆盖先到所需的最小分差",
+    "type": "float",
+    "default": 0.5,
+    "hint": "分差不到该值时保留先到那条，避免边际噪声；池选带关键词/冲动/被点名/同人引用时不受此限。设 0 表示始终按排序覆盖"
+  },
+  "candidate_pool_merge_seconds": {
+    "description": "【实验】同发送者连续消息合并窗口（秒）",
+    "type": "float",
+    "default": 6.0,
+    "hint": "同一人在该时间内连续发的消息合并成一个候选后再评分，避免半句话互相竞争；设 0 关闭合并"
   },
   "active_reply_settle_seconds": {
     "description": "【主动节奏】主动判断等待秒数",
@@ -943,5 +976,17 @@
     "type": "bool",
     "default": false,
     "hint": "默认只保存正文哈希与长度；调试时才开启，正文截断到 500 字"
+  },
+  "candidate_pool_groups": {
+    "description": "【实验】候选池 enforce 生效群",
+    "type": "list",
+    "default": [],
+    "hint": "留空=全部群；建议先填单个群号灰度"
+  },
+  "jev_max_total_chars": {
+    "description": "【Jev】state + questions 合计最大字符数",
+    "type": "int",
+    "default": 6000,
+    "hint": "上游对输入总长有硬上限（实测合计约 6.3k 起陆续被拒）；插件按实际序列化体积扣掉问题体积后再裁剪 state，默认留 6000 的安全余量"
   }
 }

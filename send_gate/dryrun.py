@@ -1012,13 +1012,22 @@ class SendGateObserver:
 
     @staticmethod
     def _image_sources(event: Any) -> list[str]:
+        """取出消息里的图片地址。
+
+        注意 ``component.type`` 是 ``ComponentType`` 枚举，``str()`` 会得到
+        ``ComponentType.Image`` 而不是 ``Image``；必须取 ``.value`` 比较，
+        否则合并进来的图片会被静默丢掉。
+        """
+
         try:
             message = (
                 getattr(getattr(event, "message_obj", None), "message", None) or []
             )
             result: list[str] = []
             for part in message:
-                if str(getattr(part, "type", "")) != "Image":
+                kind = getattr(part, "type", "")
+                kind = getattr(kind, "value", kind)
+                if str(kind) != "Image":
                     continue
                 source = getattr(part, "url", None) or getattr(part, "file", None) or ""
                 if source:

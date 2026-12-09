@@ -754,5 +754,65 @@ class DryRunObserverTests(unittest.TestCase):
         self.assertEqual(actions, ["would_root", "would_root"])
 
 
+class ImageMergeTests(unittest.TestCase):
+    """合并进来的图片必须真的进到请求里（枚举 type 比较的历史 bug）。"""
+
+    @staticmethod
+    def _event_with_images(text: str, msg_id: str, images: list[str]) -> FakeEvent:
+        from astrbot.api.message_components import Image, Plain
+
+        event = FakeEvent(text=text, msg_id=msg_id)
+        event.message_obj.message = [Plain(text)] + [Image(file=url) for url in images]
+        return event
+
+    def test_image_sources_uses_enum_value(self) -> None:
+        event = self._event_with_images("看图", "i1", ["C:/x/a.jpg"])
+        self.assertEqual(SendGateObserver._image_sources(event), ["C:/x/a.jpg"])
+
+    def test_image_sources_accepts_plain_string_type(self) -> None:
+        event = SimpleNamespace(
+            message_obj=SimpleNamespace(
+                message=[SimpleNamespace(type="Image", url="http://x/b.png")]
+            )
+        )
+        self.assertEqual(SendGateObserver._image_sources(event), ["http://x/b.png"])
+
+    def test_image_sources_ignores_non_image(self) -> None:
+        from astrbot.api.message_components import Plain
+
+        event = SimpleNamespace(
+            message_obj=SimpleNamespace(message=[Plain("只有文字")])
+        )
+        self.assertEqual(SendGateObserver._image_sources(event), [])
+
+    def test_merge_attaches_follower_image(self) -> None:
+        config = FakeConfig(
+            {
+                "send_gate_enable": True,
+                "send_gate_enforce": True,
+                "send_gate_dry_run": False,
+                "send_gate_enforce_groups": [],
+                "send_gate_enforce_private": False,
+                "send_gate_min_wait_seconds": 0,
+                "send_gate_max_window_seconds": 5,
+            }
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            observer = SendGateObserver(
+                config=config,
+                config_getter=config.get,
+                logger=FakeLogger(),
+                data_dir_getter=lambda: Path(tmp),
+            )
+            root = self._event_with_images("先说一句", "r1", [])
+            follower = self._event_with_images("补一张图", "f1", ["C:/x/f.jpg"])
+            req = SimpleNamespace(prompt="先说一句", image_urls=[])
+            run(observer.observe_waiting(root))
+            run(observer.observe_waiting(follower))
+            self.assertTrue(follower.stopped)
+            run(observer.observe_llm(root, req))
+            self.assertIn("C:/x/f.jpg", req.image_urls)
+
+
 if __name__ == "__main__":
     unittest.main()

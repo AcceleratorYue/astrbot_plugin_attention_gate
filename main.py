@@ -116,7 +116,7 @@ except ImportError:  # 兼容测试直接 import main 的场景
 decide_answers = decide_legacy
 
 PLUGIN_NAME = "astrbot_plugin_attention_gate"
-VERSION = "0.11.5"
+VERSION = "0.11.6"
 LOG = f"[{PLUGIN_NAME}]"
 
 DEFAULT_JEV_URL = "https://api.typesafe.ai/v1"
@@ -130,6 +130,10 @@ TRIGGER_TARGET_EXTRA = "attention_proactive_target"
 PROACTIVE_REPLY_MODES = ("auto", "none", "at", "quote")
 #: auto 模式下连续多少条引用且无人插话时，提醒模型可以不必再引用。
 AUTO_QUOTE_REMINDER_AFTER = 2
+#: 候选池：off 关闭；shadow 只记录「若按池内排序会选谁」；enforce 只放行池选的 top1。
+CANDIDATE_POOL_MODES = ("off", "shadow", "enforce")
+#: 候选池本次选择的事实，挂在 event 上供 trace/决策日志关联。
+POOL_EXTRA = "attention_pool_pick"
 #: 区分“没配置”和“配置成空值”。
 _UNSET = object()
 TRIGGER_MARK_EXTRA = "attention_gate_triggered"
@@ -679,6 +683,11 @@ class AttentionGatePlugin(Star):
             except Exception as exc:  # noqa: BLE001
                 logger.debug("%s 关闭 trace 存储失败: %s", LOG, exc)
             self._trace_store = None
+        for state in list(getattr(self, "_states", {}).values()):
+            pool = state.get("candidate_pool") if isinstance(state, dict) else None
+            task = pool.get("task") if isinstance(pool, dict) else None
+            if task is not None and not task.done():
+                task.cancel()
         canceller = getattr(self._send_gate, "cancel_onnx_warmup", None)
         if callable(canceller):
             canceller()
@@ -975,6 +984,7 @@ class AttentionGatePlugin(Star):
                         "prefilter": ledger.get("prefilter"),
                         "signals": ledger.get("signals"),
                         "content": str(record.get("content") or ""),
+                        "pool": self._pool_info(event),
                     },
                 }
             )
@@ -993,6 +1003,30 @@ class AttentionGatePlugin(Star):
         except Exception as exc:  # noqa: BLE001
             logger.debug("%s 记录 trace 失败: %s", LOG, exc)
             return ""
+
+    @staticmethod
+    def _pool_info(event: Any) -> dict[str, Any] | None:
+        getter = getattr(event, "get_extra", None)
+        if not callable(getter):
+            return None
+        try:
+            info = getter(POOL_EXTRA)
+        except Exception:  # noqa: BLE001
+            return None
+        return info if isinstance(info, dict) else None
+
+    @classmethod
+    def _pool_ledger_fields(cls, event: Any) -> dict[str, Any]:
+        """把候选池选择结果并进决策日志，便于和池记录按 pool_id 关联。"""
+
+        info = cls._pool_info(event)
+        if not info:
+            return {}
+        return {
+            "pool_id": str(info.get("pool_id") or ""),
+            "pool_choice_id": str(info.get("chosen") or ""),
+            "pool_fallback": bool(info.get("fallback")),
+        }
 
     def _trace_event(
         self, trace_id: str, stage: str, data: dict[str, Any] | None = None
@@ -1330,55 +1364,99 @@ class AttentionGatePlugin(Star):
     # Jev
     # ------------------------------------------------------------------
 
-    def _fit_jev_state(self, state: dict[str, Any]) -> dict[str, Any]:
-        """限制 Jev 输入体积，避免上游因上下文过长返回 422。"""
-        max_chars = _as_int(self._cfg("jev_max_state_chars", 12000), 12000, 2000)
+    def _jev_state_size(self, state: dict[str, Any]) -> int:
+        """按真正发出去的形态计体积：state_as_text 时带缩进，比紧凑串更大。"""
+
+        if self._bool("state_as_text", True):
+            return len(json.dumps(state, ensure_ascii=False, indent=2))
+        return len(json.dumps(state, ensure_ascii=False))
+
+    def _fit_jev_state(
+        self,
+        state: dict[str, Any],
+        max_chars: int | None = None,
+        questions: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """限制 Jev 输入体积，避免上游因上下文过长返回 422。
+
+        上游的硬上限是 **state + questions 的合计**（实测合计 7.3k 字符通过、
+        8.3k 字符被拒），所以预算要扣掉问题本身的体积。体积按线上真实序列化
+        形态计算：``state_as_text`` 会带缩进，比紧凑串更大。
+        """
+        total_budget = _as_int(self._cfg("jev_max_total_chars", 6000), 6000, 3000)
+        if questions is not None:
+            try:
+                q_size = len(json.dumps(questions, ensure_ascii=False))
+            except Exception:  # noqa: BLE001
+                q_size = 0
+            total_budget = max(2000, total_budget - q_size)
+        if max_chars is None:
+            cap = _as_int(self._cfg("jev_max_state_chars", 10000), 10000, 2000)
+            max_chars = min(cap, total_budget)
+        else:
+            max_chars = min(max_chars, total_budget)
         target = state.get("target_message") or {}
 
         def size() -> int:
-            return len(json.dumps(state, ensure_ascii=False))
+            return self._jev_state_size(state)
 
-        while size() > max_chars and target.get("wait_batch"):
-            target["wait_batch"].pop(0)
-        while size() > max_chars and target.get("turn") and len(target["turn"]) > 1:
-            target["turn"].pop(0)
-        while size() > max_chars and state.get("recent_unanswered"):
-            state["recent_unanswered"].pop(0)
-        while size() > max_chars and state.get("recent_conversation"):
-            state["recent_conversation"].pop(0)
-        if size() > max_chars:
-            # 最后手段：按结构逐级截短，并在每轮后重新计算体积。
-            conversation = state.get("recent_conversation") or []
-            state["recent_conversation"] = [str(line)[:160] for line in conversation]
-            for item in state.get("recent_unanswered", []):
-                if isinstance(item, dict):
-                    item["content"] = str(item.get("content") or "")[:120]
-            if isinstance(target.get("content"), str):
-                target["content"] = target["content"][:300]
-            if isinstance(target.get("turn"), list):
-                target["turn"] = target["turn"][-2:]
-                for item in target["turn"]:
-                    if isinstance(item, dict):
-                        item["content"] = str(item.get("content") or "")[:300]
-            if isinstance(target.get("wait_batch"), list):
-                target["wait_batch"] = target["wait_batch"][-2:]
-                for item in target["wait_batch"]:
-                    if isinstance(item, dict):
-                        item["content"] = str(item.get("content") or "")[:200]
-        # 极端情况下继续丢弃较早上下文，保证不会无限超限。
-        for _ in range(64):
-            if size() <= max_chars:
-                break
-            if state.get("recent_conversation"):
+        def over() -> bool:
+            return size() > max_chars
+
+        if not over():
+            return state
+
+        # 1) 先压静态长字段：人格和画像属于固定描述，截断不影响判断。
+        static_limits = (
+            ("bot_persona", 1200),
+            ("global_interest_profile", 600),
+            ("group_topic_profile", 600),
+        )
+        for key, limit in static_limits:
+            value = state.get(key)
+            if isinstance(value, str) and len(value) > limit:
+                state[key] = value[:limit]
+        if not over():
+            return state
+
+        # 2) 再截断单条超长内容：保留结构，只压缩单条体积。
+        conversation = [
+            str(line)[:160] for line in (state.get("recent_conversation") or [])
+        ]
+        state["recent_conversation"] = conversation
+        for item in state.get("recent_unanswered") or []:
+            if isinstance(item, dict):
+                item["content"] = str(item.get("content") or "")[:120]
+        for item in target.get("wait_batch") or []:
+            if isinstance(item, dict):
+                item["content"] = str(item.get("content") or "")[:200]
+        for item in target.get("turn") or []:
+            if isinstance(item, dict):
+                item["content"] = str(item.get("content") or "")[:300]
+        if not over():
+            return state
+
+        # 3) 最后才删较早上下文：每轮丢 4 条，避免逐条重算体积。
+        while over() and state.get("recent_conversation"):
+            for _ in range(4):
+                if not over() or not state["recent_conversation"]:
+                    break
                 state["recent_conversation"].pop(0)
-            elif state.get("recent_unanswered"):
-                state["recent_unanswered"].pop(0)
-            elif target.get("wait_batch"):
-                target["wait_batch"].pop(0)
-            elif target.get("turn") and len(target["turn"]) > 1:
-                target["turn"].pop(0)
-            else:
-                break
+        while over() and state.get("recent_unanswered"):
+            state["recent_unanswered"].pop(0)
+        while over() and target.get("wait_batch") and len(target["wait_batch"]) > 2:
+            target["wait_batch"].pop(0)
+
+        while over() and target.get("turn") and len(target["turn"]) > 2:
+            target["turn"].pop(0)
+        while over() and state.get("recent_unanswered"):
+            state["recent_unanswered"].pop(0)
+
+        # 4) 仍超限才牺牲目标正文（最后保护对象），再不行才动人格。
+        if over() and isinstance(target.get("content"), str):
+            target["content"] = target["content"][:300]
+        if over() and isinstance(state.get("bot_persona"), str):
+            state["bot_persona"] = state["bot_persona"][:400]
         return state
 
     def _build_state(
@@ -2080,6 +2158,17 @@ class AttentionGatePlugin(Star):
                 )
         return result
 
+    def _judge_budget(self, timeout: float | None) -> float:
+        """单次判定的总预算：视觉、Jev、重试共用。
+
+        显式传入 ``timeout``（发送门控给的窗口预算）时以它为准，否则回落到
+        ``jev_timeout_seconds``；两种情况都不会再额外叠加各阶段的默认超时。
+        """
+
+        if timeout is not None:
+            return max(0.2, float(timeout))
+        return max(0.2, _as_float(self._cfg("jev_timeout_seconds", 8.0), 8.0))
+
     async def _judge(
         self,
         event: AstrMessageEvent,
@@ -2093,36 +2182,71 @@ class AttentionGatePlugin(Star):
         questions = self._questions(self_id, group_id)
         if not questions:
             return False, "no_questions", {}
+        # 视觉、Jev、422 重试共享同一个 deadline，不再各拿一份完整超时。
+        total_budget = self._judge_budget(timeout)
+        deadline = time.monotonic() + total_budget
         image_observations: list[dict[str, Any]] = []
         image_urls = [
             str(item) for item in (target.get("image_urls") or []) if str(item).strip()
         ]
         vision = getattr(self, "_vision", None)
         if image_urls and vision is not None and vision.enabled:
-            budget = max(0.5, float(timeout) * 0.4) if timeout else None
-            try:
-                image_observations = await vision.observe(
-                    image_urls,
-                    text=str(target.get("content") or ""),
-                    source="target",
-                    timeout=budget,
-                )
-            except Exception as exc:  # noqa: BLE001
-                logger.debug("%s 图片视觉观察失败: %s", LOG, exc)
-                image_observations = []
+            remaining = max(0.0, deadline - time.monotonic())
+            # 视觉最多占 40%，且必须给后续判断留出余量。
+            budget = min(remaining * 0.4, max(0.0, remaining - 0.3))
+            if budget >= 0.3:
+                try:
+                    image_observations = await vision.observe(
+                        image_urls,
+                        text=str(target.get("content") or ""),
+                        source="target",
+                        timeout=budget,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("%s 图片视觉观察失败: %s", LOG, exc)
+                    image_observations = []
         state_view = self._build_state(event, group_id, state, target)
         if image_observations:
             state_view["image_observations"] = image_observations
-            state_view = self._fit_jev_state(state_view)
+        # 无论有没有视觉都要压体积：上游对 state + questions 合计有硬上限。
+        state_view = self._fit_jev_state(state_view, questions=questions)
+        remaining = max(0.0, deadline - time.monotonic())
+        if remaining < 0.2:
+            logger.debug("%s 判断预算已耗尽，跳过模型调用", LOG)
+            return False, "budget_exhausted", {}
         try:
             response = await self._call_jev(
                 state_view,
                 questions,
-                timeout=timeout,
+                timeout=remaining,
             )
         except Exception as exc:  # noqa: BLE001
-            logger.warning("%s Jev 判断失败，直接 pass: %s", LOG, exc)
-            return False, f"jev_error:{type(exc).__name__}", {}
+            if "HTTP 422" in str(exc):
+                # 上游仍嫌长：缩到半量再试一次，仍失败才放弃。
+                logger.warning(
+                    "%s Jev 返回 422（state≈%s 字符），压缩后重试一次",
+                    LOG,
+                    self._jev_state_size(state_view),
+                )
+                state_view = self._fit_jev_state(
+                    state_view, max_chars=3000, questions=questions
+                )
+                retry_left = max(0.0, deadline - time.monotonic())
+                if retry_left < 0.3:
+                    logger.warning("%s 判断预算已耗尽，放弃 422 重试", LOG)
+                    return False, "budget_exhausted", {}
+                try:
+                    response = await self._call_jev(
+                        state_view,
+                        questions,
+                        timeout=retry_left,
+                    )
+                except Exception as retry_exc:  # noqa: BLE001
+                    logger.warning("%s Jev 判断失败，直接 pass: %s", LOG, retry_exc)
+                    return False, f"jev_error:{type(retry_exc).__name__}", {}
+            else:
+                logger.warning("%s Jev 判断失败，直接 pass: %s", LOG, exc)
+                return False, f"jev_error:{type(exc).__name__}", {}
         answers = response.get("answers", {}) if isinstance(response, dict) else {}
         if not isinstance(answers, dict):
             return False, "jev_bad_response", {}
@@ -2495,6 +2619,335 @@ class AttentionGatePlugin(Star):
         )
         return prompt, provider_id
 
+    def _candidate_pool_mode(self) -> str:
+        raw = str(self._cfg("candidate_pool_mode", "off") or "off").strip().lower()
+        return raw if raw in CANDIDATE_POOL_MODES else "off"
+
+    def _pool_score(
+        self, record: dict[str, Any], group_id: str
+    ) -> tuple[float, list[str]]:
+        """候选池的本地粗评：只用零成本信号，不调模型。
+
+        灰测阶段只看「谁更值得被回复」，不做任何派发决定。
+        """
+
+        text = str(record.get("content") or "")
+        score = 0.0
+        signals: list[str] = []
+        if self._keyword_hit(group_id, text):
+            score += 3.0
+            signals.append("keyword")
+        if impulse_cue(text):
+            score += 2.0
+            signals.append("impulse")
+        presence = record.get("presence") or {}
+        kind = str(presence.get("kind") or "")
+        if kind == "quote_same":
+            score += 1.0
+            signals.append("quote_same")
+        elif kind in ("quote_bare", "quote_mixed"):
+            score += 0.8
+            signals.append(kind)
+        elif kind == "at_many":
+            score += 0.6
+            signals.append("at_many")
+        if self._addressed_to_bot_by_name(text):
+            score += 4.0
+            signals.append("bot_name")
+        length = len(text.strip())
+        if length:
+            score += min(1.0, length / 80.0)
+            signals.append(f"len{length}")
+        if record.get("image_urls"):
+            # 图片只是加分项：纯表情/图片不该压过一句有内容的文字。
+            score += 0.1
+            signals.append("media")
+        return round(score, 3), signals
+
+    def _candidate_pool_enforce(self, group_id: str) -> bool:
+        if self._candidate_pool_mode() != "enforce":
+            return False
+        groups = self._cfg("candidate_pool_groups", [])
+        if not isinstance(groups, list):
+            groups = [groups]
+        names = {str(x).strip() for x in groups if str(x).strip()}
+        return not names or str(group_id) in names
+
+    def _candidate_pool_observe(
+        self,
+        state: dict[str, Any],
+        record: dict[str, Any],
+        group_id: str,
+    ) -> Any:
+        """收集候选；enforce 模式返回该消息的等待句柄，其余模式返回 None。
+
+        同一发送者短时间内连续发送的消息会合并成一个候选后再评分：否则
+        「前半句」「后半句」会互相竞争，注定丢掉一半，评分也只看半句话。
+        """
+
+        if self._candidate_pool_mode() == "off":
+            return None
+        now = time.time()
+        window = max(
+            2.0, _as_float(self._cfg("candidate_pool_window_seconds", 8.0), 8.0)
+        )
+        merge_seconds = max(
+            0.0,
+            _as_float(self._cfg("candidate_pool_merge_seconds", 6.0), 6.0),
+        )
+        cap = _as_int(self._cfg("candidate_pool_max", 8), 8, 2)
+        pool = state.get("candidate_pool")
+        if not isinstance(pool, dict):
+            pool = {
+                "opened_at": now,
+                "items": [],
+                "task": None,
+                "winner": None,
+                "pool_id": uuid.uuid4().hex[:12],
+            }
+            state["candidate_pool"] = pool
+        if (
+            now - _as_float(pool.get("opened_at"), now) > window
+            or len(pool["items"]) >= cap
+        ):
+            return None
+        sender_id = str(record.get("sender_id") or "")
+        text = str(record.get("content") or "")[:500]
+        wait_event = None
+        if self._candidate_pool_enforce(group_id):
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                wait_event = None
+            else:
+                wait_event = asyncio.Event()
+        item = {
+            "pool_id": str(pool.get("pool_id") or ""),
+            "first_arrival": not pool["items"],
+            "message_id": str(record.get("message_id") or ""),
+            "sender_id": sender_id,
+            "sender_name": str(record.get("sender_name") or ""),
+            "content": text[:80],
+            "text": text,
+            "merged_count": 1,
+            "score": 0.0,
+            "signals": [],
+            "ts": now,
+            "event": wait_event,
+        }
+        previous = self._pool_merge_target(pool, sender_id, now, merge_seconds)
+        if previous is not None:
+            # 合并进前一条：保留它的「先到」身份，但改用最新消息作为目标。
+            merged_text = f"{previous.get('text') or ''}\n{text}".strip()[:500]
+            item["text"] = merged_text
+            item["content"] = merged_text[:80]
+            item["first_arrival"] = bool(previous.get("first_arrival"))
+            item["merged_count"] = _as_int(previous.get("merged_count"), 1, 1) + 1
+            previous["superseded"] = True
+            previous["chosen"] = False
+            prev_event = previous.get("event")
+            if prev_event is not None:
+                prev_event.set()
+            index = pool["items"].index(previous)
+            pool["items"][index] = item
+        else:
+            pool["items"].append(item)
+        score, signals = self._pool_score({"content": item["text"]}, group_id)
+        item["score"] = score
+        item["signals"] = signals
+        task = pool.get("task")
+        if task is None or getattr(task, "done", lambda: True)():
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                # 没有事件循环（同步测试或插件未启动）时只收集不结算。
+                pool["task"] = None
+                return item
+            pool["task"] = loop.create_task(
+                self._candidate_pool_finalize(group_id, state, window)
+            )
+        return item
+
+    @staticmethod
+    def _pool_merge_target(
+        pool: dict[str, Any],
+        sender_id: str,
+        now: float,
+        merge_seconds: float,
+    ) -> dict[str, Any] | None:
+        """找同发送者、未被替代、且在合并时间内的最后一条候选。"""
+
+        if not sender_id or merge_seconds <= 0:
+            return None
+        for item in reversed(pool.get("items") or []):
+            if item.get("superseded"):
+                continue
+            if str(item.get("sender_id") or "") != sender_id:
+                return None
+            if now - _as_float(item.get("ts"), 0.0) > merge_seconds:
+                return None
+            return item
+        return None
+
+    async def _candidate_pool_wait(self, item: Any, window: float) -> bool:
+        """等待池结算，返回本条是否被选中。
+
+        异常路径只放行先到的那条：宁可按旧行为走一条，也不要多条同时冲进
+        预筛与模型调用。
+        """
+
+        if not isinstance(item, dict) or item.get("event") is None:
+            return True
+        try:
+            await asyncio.wait_for(item["event"].wait(), timeout=window + 5.0)
+        except asyncio.TimeoutError:
+            item["fallback"] = True
+            if item.get("first_arrival"):
+                logger.warning("%s 候选池结算超时，放行先到消息", LOG)
+                return True
+            logger.warning("%s 候选池结算超时，未选中的消息按丢弃处理", LOG)
+            return False
+        return bool(item.get("chosen"))
+
+    #: 池内排序时算作「强信号」的标签：出现这些才值得越过先到先得的默认。
+    POOL_STRONG_SIGNALS = ("keyword", "impulse", "bot_name", "quote_same")
+
+    @classmethod
+    def _pool_strong(cls, item: dict[str, Any]) -> bool:
+        signals = item.get("signals") or []
+        return any(str(sig) in cls.POOL_STRONG_SIGNALS for sig in signals)
+
+    def _pool_override(
+        self, first: dict[str, Any], top: dict[str, Any]
+    ) -> tuple[bool, str]:
+        """是否用池选覆盖先到先得；返回 (是否覆盖, 原因)。
+
+        边际分差大多只是噪声，所以默认保留先到的那条，只有明显更优才换：
+        分差达到阈值，或池选带强信号而先到没有。
+        """
+
+        if top is first:
+            return False, "same"
+        margin = _as_float(self._cfg("candidate_pool_override_margin", 0.5), 0.5)
+        delta = float(top.get("score") or 0.0) - float(first.get("score") or 0.0)
+        if margin > 0 and delta >= margin:
+            return True, f"margin({delta:.2f}>={margin:.2f})"
+        if self._pool_strong(top) and not self._pool_strong(first):
+            return True, "strong_signal"
+        return False, f"marginal({delta:.2f})"
+
+    async def _candidate_pool_finalize(
+        self,
+        group_id: str,
+        state: dict[str, Any],
+        window: float,
+    ) -> None:
+        try:
+            await asyncio.sleep(window)
+        except asyncio.CancelledError:
+            raise
+        pool = state.get("candidate_pool")
+        if not isinstance(pool, dict):
+            return
+        items = list(pool.get("items") or [])
+        state["candidate_pool"] = None
+        if not items:
+            return
+        enforce = self._candidate_pool_enforce(group_id)
+        pool_id = str(pool.get("pool_id") or "")
+        first = items[0]
+        top = first
+        chosen = first
+        override = False
+        override_reason = "same"
+        try:
+            active = [item for item in items if not item.get("superseded")]
+            if not active:
+                active = items
+            ranked = sorted(
+                active, key=lambda item: float(item.get("score") or 0.0), reverse=True
+            )
+            top = ranked[0]
+            override, override_reason = self._pool_override(first, top)
+            chosen = top if override else first
+        except Exception as exc:  # noqa: BLE001
+            # 结算异常只放行先到消息，绝不让多条一起进入后续链路。
+            logger.warning("%s 候选池结算异常，回退为先到消息: %s", LOG, exc)
+            ranked = [first]
+            top = first
+            chosen = first
+            override = False
+            override_reason = "fallback_error"
+        finally:
+            for item in items:
+                item["chosen"] = item is chosen
+            # 先写入 winner 再唤醒，避免等待方读到空的池。
+            pool["winner"] = chosen.get("message_id")
+            for item in items:
+                event = item.get("event")
+                if event is not None:
+                    event.set()
+        chosen_id = str(chosen.get("message_id") or "")
+        payload = {
+            "ts": time.time(),
+            "pool_id": pool_id,
+            "group": group_id,
+            "mode": "enforce" if enforce else "shadow",
+            "candidate_count": len(items),
+            "ranked": [
+                {
+                    "message_id": item.get("message_id"),
+                    "sender": item.get("sender_name"),
+                    "score": item.get("score"),
+                    "signals": item.get("signals"),
+                    "merged_count": _as_int(item.get("merged_count"), 1, 1),
+                }
+                for item in ranked[:5]
+            ],
+            "first_arrival": {
+                "message_id": first.get("message_id"),
+                "sender": first.get("sender_name"),
+                "score": first.get("score"),
+                "signals": first.get("signals"),
+            },
+            "pool_choice": {
+                "message_id": top.get("message_id"),
+                "sender": top.get("sender_name"),
+                "score": top.get("score"),
+                "signals": top.get("signals"),
+            },
+            "raw_choice_same": str(top.get("message_id"))
+            == str(first.get("message_id")),
+            "guarded_choice": {
+                "message_id": chosen.get("message_id"),
+                "sender": chosen.get("sender_name"),
+                "score": chosen.get("score"),
+                "signals": chosen.get("signals"),
+            },
+            "override": override,
+            "override_reason": override_reason,
+            "same_choice": chosen_id == str(first.get("message_id")),
+        }
+        try:
+            path = (
+                self._data_dir_path()
+                / f"candidate_pool_{_dt.date.today():%Y%m%d}.jsonl"
+            )
+            with path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(payload, ensure_ascii=False) + "\n")
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("%s 写入候选池日志失败: %s", LOG, exc)
+        logger.info(
+            "%s 候选池%s: %s 条候选 | 先到=%s | 排序首=%s | 实际=%s | 覆盖=%s",
+            LOG,
+            "执行" if enforce else "灰测",
+            len(items),
+            first.get("sender_name"),
+            top.get("sender_name"),
+            chosen.get("sender_name"),
+            override_reason,
+        )
+
     async def on_group_message(
         self, event: AstrMessageEvent
     ) -> AsyncGenerator[Any, None]:
@@ -2544,6 +2997,39 @@ class AttentionGatePlugin(Star):
             return
 
         self._append_buffer(group_id, record)
+        pool_handle = self._candidate_pool_observe(state, record, group_id)
+        if pool_handle is not None:
+            # enforce：只有池选中的那条继续走判定，其余静默退出。
+            pool_window = max(
+                2.0,
+                _as_float(self._cfg("candidate_pool_window_seconds", 8.0), 8.0),
+            )
+            chosen = await self._candidate_pool_wait(pool_handle, pool_window)
+            pool_info = {
+                "pool_id": str(pool_handle.get("pool_id") or ""),
+                "chosen": str(pool_handle.get("message_id") or "") if chosen else "",
+                "fallback": bool(pool_handle.get("fallback")),
+            }
+            if not chosen:
+                ledger = {
+                    "ts": time.time(),
+                    "time": _now_text(),
+                    "group": group_id,
+                    "sender": record["sender_name"],
+                    "sender_id": record["sender_id"],
+                    "message_id": record["message_id"],
+                    "content": record["content"],
+                    "reason": "pool_fallback_not_chosen"
+                    if pool_info["fallback"]
+                    else "pool_not_chosen",
+                    "act": False,
+                    "dry_run": self._gate_mode() != "enforce",
+                    "mode": self._gate_mode(),
+                    "pool_id": pool_info["pool_id"],
+                }
+                self._ledger(ledger)
+                return
+            event.set_extra(POOL_EXTRA, pool_info)
 
         # 等一小会儿，让同一轮连续发言先落进缓冲区，避免只拿半句话判断。
         settle = _as_float(self._cfg("active_reply_settle_seconds", 10.0), 10.0)
@@ -2604,6 +3090,7 @@ class AttentionGatePlugin(Star):
                 "dry_run": self._gate_mode() != "enforce",
                 "mode": self._gate_mode(),
                 "prefilter": prefilter_reason,
+                **self._pool_ledger_fields(event),
             }
             ledger["trace_id"] = self._record_decision_trace(
                 event,
@@ -2692,6 +3179,7 @@ class AttentionGatePlugin(Star):
             "signals": detail.get("signals", {}),
             "prefilter": prefilter_reason,
             "judge": detail,
+            **self._pool_ledger_fields(event),
         }
         trace_id = self._record_decision_trace(
             event,
@@ -3130,6 +3618,7 @@ class AttentionGatePlugin(Star):
             "judge": detail,
             "deferred": True,
             "trace_id": trace_id,
+            **self._pool_ledger_fields(event),
         }
         if not act:
             self._restore_active_candidate_cooldown(event)

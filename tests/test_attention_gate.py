@@ -19,6 +19,7 @@ from main import (  # noqa: E402
     ACTIVE_CANDIDATE_EXTRA,
     DEFAULT_GROUP_TOPIC_SCHEMES,
     DEFAULT_QUESTIONS,
+    POOL_EXTRA,
     VERSION,
     AttentionGatePlugin,
     cosine_similarity,
@@ -1008,6 +1009,442 @@ class PresenceTests(unittest.TestCase):
             self.assertIn(needle, view["hint"], kind)
 
 
+class CandidatePoolTests(unittest.IsolatedAsyncioTestCase):
+    """候选池灰测：只记录、不派发。"""
+
+    def _plugin(self, values: dict) -> AttentionGatePlugin:
+        plugin = object.__new__(AttentionGatePlugin)
+        plugin.config = FakeConfig({"enable": True, **values})
+        plugin._states = {}
+        plugin._data_dir = None
+        return plugin
+
+    def test_off_mode_collects_nothing(self) -> None:
+        plugin = self._plugin({"candidate_pool_mode": "off"})
+        state = plugin._state("g")
+        plugin._candidate_pool_observe(state, {"message_id": "1", "content": "x"}, "g")
+        self.assertIsNone(state.get("candidate_pool"))
+
+    def test_shadow_mode_collects(self) -> None:
+        plugin = self._plugin({"candidate_pool_mode": "shadow"})
+        state = plugin._state("g")
+        plugin._candidate_pool_observe(
+            state, {"message_id": "1", "content": "今天好累"}, "g"
+        )
+        self.assertIsInstance(state.get("candidate_pool"), dict)
+        self.assertEqual(len(state["candidate_pool"]["items"]), 1)
+
+    def test_score_prefers_keyword_and_bot_name(self) -> None:
+        plugin = self._plugin({})
+        plain, _ = plugin._pool_score({"content": "嗯"}, "g")
+        impulse, sig = plugin._pool_score({"content": "笑死我了哈哈"}, "g")
+        self.assertIn("impulse", sig)
+        self.assertGreater(impulse, plain)
+
+    def test_score_quote_variants(self) -> None:
+        plugin = self._plugin({})
+        same, _ = plugin._pool_score(
+            {"content": "对", "presence": {"kind": "quote_same"}}, "g"
+        )
+        mixed, _ = plugin._pool_score(
+            {"content": "对", "presence": {"kind": "quote_mixed"}}, "g"
+        )
+        self.assertGreater(same, 0)
+        self.assertGreater(mixed, 0)
+
+    def test_window_cap(self) -> None:
+        plugin = self._plugin(
+            {"candidate_pool_mode": "shadow", "candidate_pool_max": 2}
+        )
+        state = plugin._state("g")
+        for i in range(5):
+            plugin._candidate_pool_observe(
+                state, {"message_id": str(i), "content": "x"}, "g"
+            )
+        self.assertLessEqual(len(state["candidate_pool"]["items"]), 2)
+
+    async def test_finalize_writes_ranked_choice(self) -> None:
+        plugin = self._plugin(
+            {"candidate_pool_mode": "shadow", "candidate_pool_window_seconds": 0.01}
+        )
+        state = plugin._state("g")
+        plugin._candidate_pool_observe(
+            state, {"message_id": "a", "content": "嗯", "sender_name": "甲"}, "g"
+        )
+        plugin._candidate_pool_observe(
+            state,
+            {
+                "message_id": "b",
+                "content": "笑死我了哈哈哈哈哈",
+                "sender_name": "乙",
+                "presence": {"kind": "quote_same"},
+            },
+            "g",
+        )
+        pool = state["candidate_pool"]
+        task = pool.get("task")
+        self.assertIsNotNone(task)
+        await task
+        self.assertIsNone(state.get("candidate_pool"))
+
+    async def test_enforce_only_winner_proceeds(self) -> None:
+        """enforce：同一窗口里只有池选 top1 继续走预筛，其余直接静默。"""
+
+        plugin = object.__new__(AttentionGatePlugin)
+        plugin.config = FakeConfig(
+            {
+                "enabled_groups": ["123456789"],
+                "dry_run": False,
+                "api_key": "test",
+                "cooldown_seconds": 0,
+                "hourly_limit": 15,
+                "active_reply_settle_seconds": 0,
+                "candidate_pool_mode": "enforce",
+                "candidate_pool_groups": ["123456789"],
+                "candidate_pool_window_seconds": 2.0,
+            }
+        )
+        plugin.context = FakeContext()
+        plugin._states = {}
+        plugin._warned_no_key = False
+        plugin._data_dir = None
+        plugin._ledger = lambda record: None
+
+        seen: list[str] = []
+
+        async def fake_prefilter(group_id, record):
+            seen.append(str(record.get("message_id")))
+            return False, "prefilter_low(test)"
+
+        plugin._prefilter = fake_prefilter  # type: ignore[assignment]
+
+        async def run(message_id: str, text: str, sender: str) -> None:
+            event = FakeEvent(text=text, message_id=message_id)
+            event.get_sender_id = lambda: sender  # type: ignore[method-assign]
+            async for _ in plugin.on_group_message(event):
+                pass
+
+        # 三个不同发送者：低分先到、高分后到；窗口内只应放行高分那条。
+        # 用不同发送者是为了避免触发同发送者合并。
+        await asyncio.gather(
+            run("100", "嗯", "u1"),
+            run("101", "笑死我了哈哈哈哈哈哈哈哈哈哈哈哈", "u2"),
+            run("102", "哦", "u3"),
+        )
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seen[0], "101")
+
+    async def test_enforce_winner_is_highest_score(self) -> None:
+        plugin = object.__new__(AttentionGatePlugin)
+        plugin.config = FakeConfig(
+            {
+                "candidate_pool_mode": "enforce",
+                "candidate_pool_groups": ["g"],
+                "candidate_pool_window_seconds": 0.05,
+            }
+        )
+        plugin._states = {}
+        plugin._data_dir = None
+        state = plugin._state("g")
+        low = plugin._candidate_pool_observe(
+            state, {"message_id": "a", "content": "嗯"}, "g"
+        )
+        high = plugin._candidate_pool_observe(
+            state, {"message_id": "b", "content": "笑死我了哈哈哈哈哈哈哈哈"}, "g"
+        )
+        self.assertIsNotNone(low)
+        self.assertIsNotNone(high)
+        pool = state["candidate_pool"]
+        task = pool["task"]
+        await asyncio.wait_for(task, timeout=5)
+        self.assertTrue(high["chosen"])
+        self.assertFalse(low["chosen"])
+
+    def test_override_guard_rejects_marginal(self) -> None:
+        """分差不到阈值且无强信号时，保留先到那条。"""
+
+        plugin = self._plugin({})
+        first = {"message_id": "a", "score": 0.30, "signals": ["len9"]}
+        top = {"message_id": "b", "score": 0.35, "signals": ["len4", "media"]}
+        override, reason = plugin._pool_override(first, top)
+        self.assertFalse(override)
+        self.assertIn("marginal", reason)
+
+    def test_override_guard_allows_margin(self) -> None:
+        plugin = self._plugin({})
+        first = {"message_id": "a", "score": 0.1, "signals": ["len1"]}
+        top = {"message_id": "b", "score": 1.2, "signals": ["len36"]}
+        override, reason = plugin._pool_override(first, top)
+        self.assertTrue(override)
+        self.assertIn("margin", reason)
+
+    def test_override_guard_allows_strong_signal(self) -> None:
+        plugin = self._plugin({})
+        first = {"message_id": "a", "score": 0.2, "signals": ["len10"]}
+        top = {"message_id": "b", "score": 0.25, "signals": ["quote_same", "len8"]}
+        override, reason = plugin._pool_override(first, top)
+        self.assertTrue(override)
+        self.assertEqual(reason, "strong_signal")
+
+    def test_override_guard_keeps_first_when_top_has_no_strong(self) -> None:
+        plugin = self._plugin({})
+        first = {"message_id": "a", "score": 0.2, "signals": ["keyword"]}
+        top = {"message_id": "b", "score": 0.3, "signals": ["len20"]}
+        override, _ = plugin._pool_override(first, top)
+        self.assertFalse(override)
+
+    def test_override_guard_never_overrides_self(self) -> None:
+        plugin = self._plugin({})
+        first = {"message_id": "a", "score": 1.0, "signals": ["keyword"]}
+        override, reason = plugin._pool_override(first, first)
+        self.assertFalse(override)
+        self.assertEqual(reason, "same")
+
+    async def test_finalize_applies_guard(self) -> None:
+        """窗口内分差很小且无强信号时，实际放行的是先到那条。"""
+
+        plugin = self._plugin(
+            {
+                "candidate_pool_mode": "enforce",
+                "candidate_pool_groups": ["g"],
+                "candidate_pool_window_seconds": 0.05,
+            }
+        )
+        state = plugin._state("g")
+        low = plugin._candidate_pool_observe(
+            state, {"message_id": "a", "content": "嗯嗯"}, "g"
+        )
+        high = plugin._candidate_pool_observe(
+            state, {"message_id": "b", "content": "哦哦哦"}, "g"
+        )
+        pool = state["candidate_pool"]
+        await asyncio.wait_for(pool["task"], timeout=5)
+        # 两条都是普通短句：先到的那条应当被保留。
+        self.assertTrue(low["chosen"])
+        self.assertFalse(high["chosen"])
+
+    async def test_timeout_only_first_fails_open(self) -> None:
+        """结算没唤醒时，只有先到的那条放行，其余丢弃。"""
+
+        plugin = self._plugin(
+            {"candidate_pool_mode": "enforce", "candidate_pool_groups": ["g"]}
+        )
+        state = plugin._state("g")
+        first = plugin._candidate_pool_observe(
+            state, {"message_id": "a", "content": "嗯"}, "g"
+        )
+        second = plugin._candidate_pool_observe(
+            state, {"message_id": "b", "content": "哦"}, "g"
+        )
+        # 取消结算任务，模拟结算失败。
+        state["candidate_pool"]["task"].cancel()
+        self.assertTrue(await plugin._candidate_pool_wait(first, 0.01))
+        self.assertFalse(await plugin._candidate_pool_wait(second, 0.01))
+        self.assertTrue(second.get("fallback"))
+
+    async def test_finalize_exception_falls_back_to_first(self) -> None:
+        plugin = self._plugin(
+            {
+                "candidate_pool_mode": "enforce",
+                "candidate_pool_groups": ["g"],
+                "candidate_pool_window_seconds": 0.01,
+            }
+        )
+        state = plugin._state("g")
+        first = plugin._candidate_pool_observe(
+            state, {"message_id": "a", "content": "嗯"}, "g"
+        )
+        second = plugin._candidate_pool_observe(
+            state, {"message_id": "b", "content": "哦"}, "g"
+        )
+        plugin._pool_override = lambda *a, **k: (_ for _ in ()).throw(  # type: ignore[assignment]
+            RuntimeError("boom")
+        )
+        task = state["candidate_pool"]["task"]
+        await asyncio.wait_for(task, timeout=5)
+        self.assertTrue(first.get("chosen"))
+        self.assertFalse(second.get("chosen"))
+        self.assertTrue(first["event"].is_set())
+        self.assertTrue(second["event"].is_set())
+
+    def test_pool_fields_in_ledger(self) -> None:
+        plugin = self._plugin({})
+        event = FakeEvent()
+        event.set_extra(
+            POOL_EXTRA, {"pool_id": "p1", "chosen": "m2", "fallback": False}
+        )
+        self.assertEqual(
+            plugin._pool_ledger_fields(event),
+            {"pool_id": "p1", "pool_choice_id": "m2", "pool_fallback": False},
+        )
+        self.assertIsNone(plugin._pool_info(SimpleNamespace()))
+
+    def test_trim_compresses_persona_before_dropping_conversation(self) -> None:
+        """体积超限时先压人格，不应先丢对话。"""
+
+        plugin = self._plugin({})
+        state = {
+            "bot_persona": "人" * 3000,
+            "recent_conversation": ["消息一", "消息二", "消息三"],
+            "target_message": {"content": "目标"},
+        }
+        fitted = plugin._fit_jev_state(state, max_chars=1500)
+        self.assertLessEqual(len(fitted["bot_persona"]), 1200)
+        self.assertEqual(len(fitted["recent_conversation"]), 3)
+
+    def test_trim_protects_target_and_turn(self) -> None:
+        plugin = self._plugin({})
+        state = {
+            "bot_persona": "人" * 3000,
+            "recent_conversation": ["长" * 300 for _ in range(20)],
+            "recent_unanswered": [{"content": "长" * 200} for _ in range(6)],
+            "target_message": {
+                "content": "目标内容" * 60,
+                "turn": [{"content": "长" * 300} for _ in range(6)],
+                "wait_batch": [{"content": "长" * 200} for _ in range(10)],
+            },
+        }
+        fitted = plugin._fit_jev_state(state, max_chars=2000)
+        target = fitted["target_message"]
+        self.assertTrue(target.get("content"))
+        self.assertGreaterEqual(len(target.get("turn") or []), 2)
+        self.assertLessEqual(plugin._jev_state_size(fitted), 2000)
+
+    def test_same_sender_consecutive_messages_merge(self) -> None:
+        """同一个人连续发两句，应合并成一个候选并合并评分文本。"""
+
+        plugin = self._plugin(
+            {"candidate_pool_mode": "shadow", "candidate_pool_merge_seconds": 6.0}
+        )
+        state = plugin._state("g")
+        first = plugin._candidate_pool_observe(
+            state, {"message_id": "a", "sender_id": "u1", "content": "前半句"}, "g"
+        )
+        second = plugin._candidate_pool_observe(
+            state, {"message_id": "b", "sender_id": "u1", "content": "后半句"}, "g"
+        )
+        self.assertEqual(len(state["candidate_pool"]["items"]), 1)
+        self.assertTrue(first.get("superseded"))
+        self.assertEqual(second["merged_count"], 2)
+        self.assertIn("前半句", second["text"])
+        self.assertIn("后半句", second["text"])
+        self.assertTrue(second["first_arrival"])
+
+    def test_merge_does_not_cross_senders(self) -> None:
+        plugin = self._plugin(
+            {"candidate_pool_mode": "shadow", "candidate_pool_merge_seconds": 6.0}
+        )
+        state = plugin._state("g")
+        plugin._candidate_pool_observe(
+            state, {"message_id": "a", "sender_id": "u1", "content": "甲"}, "g"
+        )
+        plugin._candidate_pool_observe(
+            state, {"message_id": "b", "sender_id": "u2", "content": "乙"}, "g"
+        )
+        self.assertEqual(len(state["candidate_pool"]["items"]), 2)
+
+    def test_merge_disabled_keeps_separate(self) -> None:
+        plugin = self._plugin(
+            {"candidate_pool_mode": "shadow", "candidate_pool_merge_seconds": 0}
+        )
+        state = plugin._state("g")
+        plugin._candidate_pool_observe(
+            state, {"message_id": "a", "sender_id": "u1", "content": "甲"}, "g"
+        )
+        plugin._candidate_pool_observe(
+            state, {"message_id": "b", "sender_id": "u1", "content": "乙"}, "g"
+        )
+        self.assertEqual(len(state["candidate_pool"]["items"]), 2)
+
+    def test_merged_candidate_scores_combined_text(self) -> None:
+        """合并后用整段文字评分，长句应比单句分高。"""
+
+        plugin = self._plugin(
+            {"candidate_pool_mode": "shadow", "candidate_pool_merge_seconds": 6.0}
+        )
+        state = plugin._state("g")
+        plugin._candidate_pool_observe(
+            state, {"message_id": "a", "sender_id": "u1", "content": "嗯"}, "g"
+        )
+        merged = plugin._candidate_pool_observe(
+            state,
+            {
+                "message_id": "b",
+                "sender_id": "u1",
+                "content": "笑死我了哈哈哈哈哈哈哈哈",
+            },
+            "g",
+        )
+        solo = plugin._pool_score({"content": "嗯"}, "g")
+        self.assertGreater(merged["score"], solo[0])
+
+    async def test_superseded_handler_is_woken_and_not_chosen(self) -> None:
+        plugin = self._plugin(
+            {
+                "candidate_pool_mode": "enforce",
+                "candidate_pool_groups": ["g"],
+                "candidate_pool_window_seconds": 0.05,
+                "candidate_pool_merge_seconds": 6.0,
+            }
+        )
+        state = plugin._state("g")
+        first = plugin._candidate_pool_observe(
+            state, {"message_id": "a", "sender_id": "u1", "content": "前半句"}, "g"
+        )
+        second = plugin._candidate_pool_observe(
+            state, {"message_id": "b", "sender_id": "u1", "content": "后半句"}, "g"
+        )
+        task = state["candidate_pool"]["task"]
+        await asyncio.wait_for(task, timeout=5)
+        self.assertFalse(await plugin._candidate_pool_wait(first, 0.05))
+        self.assertTrue(await plugin._candidate_pool_wait(second, 0.05))
+
+    async def test_message_flow_collects_candidate(self) -> None:
+        """线上入口确实会喂候选池：on_group_message 跑一遍后池里有这条。"""
+
+        plugin = object.__new__(AttentionGatePlugin)
+        plugin.config = FakeConfig(
+            {
+                "enabled_groups": ["123456789"],
+                "dry_run": False,
+                "api_key": "test",
+                "cooldown_seconds": 0,
+                "hourly_limit": 15,
+                "active_reply_settle_seconds": 0,
+                "candidate_pool_mode": "shadow",
+                "candidate_pool_window_seconds": 5.0,
+            }
+        )
+        plugin.context = FakeContext()
+        plugin._states = {}
+        plugin._warned_no_key = False
+        plugin._data_dir = None
+        plugin._ledger = lambda record: None
+
+        async def fake_prefilter(group_id, record):
+            return False, "prefilter_low(test)"
+
+        plugin._prefilter = fake_prefilter  # type: ignore[assignment]
+        event = FakeEvent()
+        async for _ in plugin.on_group_message(event):
+            pass
+        pool = plugin._state("123456789").get("candidate_pool")
+        self.assertIsInstance(pool, dict)
+        self.assertEqual(len(pool["items"]), 1)
+        task = pool.get("task")
+        if task is not None and not task.done():
+            task.cancel()
+
+    async def test_finalize_never_touches_cooldown(self) -> None:
+        plugin = self._plugin(
+            {"candidate_pool_mode": "shadow", "candidate_pool_window_seconds": 0.01}
+        )
+        state = plugin._state("g")
+        plugin._candidate_pool_observe(state, {"message_id": "a", "content": "嗯"}, "g")
+        await state["candidate_pool"]["task"]
+        self.assertEqual(state.get("cooldown_until", 0.0), 0.0)
+
+
 class PromptTests(unittest.TestCase):
     def test_auto_prompt_lets_model_choose_form(self) -> None:
         plugin = object.__new__(AttentionGatePlugin)
@@ -1067,32 +1504,28 @@ class PromptTests(unittest.TestCase):
         )
         self.assertIn("已经有 1 条别人插话", prompt)
 
-    async def test_at_mode_prompt_mentions_at(self) -> None:
+    def test_at_mode_prompt_mentions_at(self) -> None:
         plugin = object.__new__(AttentionGatePlugin)
         plugin.config = FakeConfig(
             {"enable": True, "proactive_reply_mode": "at", "bot_names": []}
         )
-        plugin._states = {}
-        event = FakeEvent()
-        prompt, _ = await plugin._activate(
-            event,
-            "g1",
+        prompt = plugin._dispatch_prompt(
+            "123456789",
+            {"buffer": []},
             {"message_id": "123", "sender_name": "张三", "content": "测试"},
             "value(1.8)",
         )
         self.assertIn("系统会自动 @", prompt)
         self.assertNotIn("不要输出 [quote]", prompt)
 
-    async def test_none_mode_prompt_has_no_reference_hint(self) -> None:
+    def test_none_mode_prompt_has_no_reference_hint(self) -> None:
         plugin = object.__new__(AttentionGatePlugin)
         plugin.config = FakeConfig(
             {"enable": True, "proactive_reply_mode": "none", "bot_names": []}
         )
-        plugin._states = {}
-        event = FakeEvent()
-        prompt, _ = await plugin._activate(
-            event,
-            "g1",
+        prompt = plugin._dispatch_prompt(
+            "123456789",
+            {"buffer": []},
             {"message_id": "123", "sender_name": "张三", "content": "测试"},
             "value(1.8)",
         )
@@ -1335,6 +1768,59 @@ class StateTests(unittest.TestCase):
             len(__import__("json").dumps(result, ensure_ascii=False)), 2200
         )
 
+    def test_jev_state_budget_uses_wire_size(self) -> None:
+        """预算按真正发出去的序列化算（state_as_text 带缩进），不是紧凑串。"""
+
+        self.plugin.config = FakeConfig({"jev_max_state_chars": 2200})
+        state = {
+            "bot_persona": "人" * 3000,
+            "recent_conversation": [f"消息{i} " + "长" * 200 for i in range(20)],
+            "recent_unanswered": [{"content": "长" * 200} for _ in range(6)],
+            "target_message": {
+                "content": "长" * 500,
+                "turn": [{"content": "长" * 300} for _ in range(6)],
+                "wait_batch": [{"content": "长" * 200} for _ in range(20)],
+            },
+        }
+        result = self.plugin._fit_jev_state(state)
+        self.assertLessEqual(self.plugin._jev_state_size(result), 2200)
+        self.assertLessEqual(len(result["bot_persona"]), 1200)
+
+    def test_questions_eat_into_state_budget(self) -> None:
+        """预算按 state + questions 合计算：问题越大，留给 state 的越少。"""
+
+        self.plugin.config = FakeConfig(
+            {"jev_max_total_chars": 7000, "jev_max_state_chars": 10000}
+        )
+        big_questions = {"q": {"instructions": "问" * 3000}}
+        state = {"recent_conversation": ["长" * 300 for _ in range(20)]}
+        fitted = self.plugin._fit_jev_state(state, questions=big_questions)
+        q_size = len(json.dumps(big_questions, ensure_ascii=False))
+        self.assertLessEqual(self.plugin._jev_state_size(fitted) + q_size, 7000)
+
+    def test_state_budget_without_questions(self) -> None:
+        self.plugin.config = FakeConfig(
+            {"jev_max_total_chars": 7000, "jev_max_state_chars": 10000}
+        )
+        state = {"recent_conversation": ["长" * 300 for _ in range(20)]}
+        fitted = self.plugin._fit_jev_state(state)
+        self.assertLessEqual(self.plugin._jev_state_size(fitted), 7000)
+
+    def test_jev_state_size_compact_when_not_text(self) -> None:
+        self.plugin.config = FakeConfig({"state_as_text": False})
+        state = {"a": [1, 2, 3], "b": "x" * 100}
+        self.assertEqual(
+            self.plugin._jev_state_size(state),
+            len(json.dumps(state, ensure_ascii=False)),
+        )
+
+    def test_judge_budget_prefers_explicit_timeout(self) -> None:
+        plugin = object.__new__(AttentionGatePlugin)
+        plugin.config = FakeConfig({"jev_timeout_seconds": 9.0})
+        self.assertAlmostEqual(plugin._judge_budget(2.5), 2.5)
+        self.assertAlmostEqual(plugin._judge_budget(None), 9.0)
+        self.assertAlmostEqual(plugin._judge_budget(0.0), 0.2)
+
     def test_target_turn_groups_same_sender(self) -> None:
         state = self.plugin._state("g")
         state["buffer"].extend(
@@ -1347,6 +1833,155 @@ class StateTests(unittest.TestCase):
         target = {"message_id": "3", "sender_id": "a", "content": "后半句", "ts": 102.0}
         turn = self.plugin._target_turn(state, target)
         self.assertEqual([x["content"] for x in turn], ["后半句"])
+
+
+class JudgeBudgetTests(unittest.IsolatedAsyncioTestCase):
+    """判定内部预算：视觉、Jev、422 重试共享一个 deadline。"""
+
+    async def test_judge_retries_once_on_422(self) -> None:
+        plugin = object.__new__(AttentionGatePlugin)
+        plugin.config = FakeConfig({"jev_max_state_chars": 10000})
+        plugin._states = {}
+        calls: list[int] = []
+
+        plugin._build_state = lambda *a, **k: {"target_message": {"content": "x"}}  # type: ignore[assignment]
+        plugin._questions = lambda *a, **k: {"q": {"type": "noul"}}  # type: ignore[assignment]
+
+        async def fake_call(state, questions, *, timeout=None):
+            calls.append(1)
+            if len(calls) == 1:
+                raise RuntimeError('HTTP 422: {"code":"JEV_UPSTREAM_REJECTED"}')
+            return {"answers": {}}
+
+        plugin._call_jev = fake_call  # type: ignore[assignment]
+        event = FakeEvent()
+        await plugin._judge(
+            event,
+            "123456789",
+            plugin._state("123456789"),
+            {"message_id": "1", "sender_name": "张三", "content": "测试"},
+        )
+        self.assertEqual(len(calls), 2)
+
+    async def test_judge_gives_up_after_retry(self) -> None:
+        plugin = object.__new__(AttentionGatePlugin)
+        plugin.config = FakeConfig({"jev_max_state_chars": 10000})
+        plugin._states = {}
+        plugin._build_state = lambda *a, **k: {"target_message": {"content": "x"}}  # type: ignore[assignment]
+        plugin._questions = lambda *a, **k: {"q": {"type": "noul"}}  # type: ignore[assignment]
+
+        async def always_422(state, questions, *, timeout=None):
+            raise RuntimeError("HTTP 422: nope")
+
+        plugin._call_jev = always_422  # type: ignore[assignment]
+        event = FakeEvent()
+        act, reason, _ = await plugin._judge(
+            event,
+            "123456789",
+            plugin._state("123456789"),
+            {"message_id": "1", "sender_name": "张三", "content": "测试"},
+        )
+        self.assertFalse(act)
+        self.assertTrue(reason.startswith("jev_error"))
+
+    async def test_judge_budget_exhausted_skips_model(self) -> None:
+        """前置阶段吃掉预算后，不再发起模型调用。"""
+
+        plugin = object.__new__(AttentionGatePlugin)
+        plugin.config = FakeConfig({"jev_timeout_seconds": 8.0})
+        plugin._states = {}
+        calls: list[int] = []
+
+        plugin._questions = lambda *a, **k: {"q": {"type": "noul"}}  # type: ignore[assignment]
+
+        def slow_build(*a, **k):
+            time.sleep(0.45)
+            return {"target_message": {"content": "x"}}
+
+        plugin._build_state = slow_build  # type: ignore[assignment]
+
+        async def fake_call(state, questions, *, timeout=None):
+            calls.append(1)
+            return {"answers": {}}
+
+        plugin._call_jev = fake_call  # type: ignore[assignment]
+        event = FakeEvent()
+        act, reason, _ = await plugin._judge(
+            event,
+            "123456789",
+            plugin._state("123456789"),
+            {"message_id": "1", "sender_name": "张三", "content": "测试"},
+            timeout=0.5,
+        )
+        self.assertFalse(act)
+        self.assertEqual(reason, "budget_exhausted")
+        self.assertEqual(calls, [])
+
+    async def test_judge_shares_budget_with_vision(self) -> None:
+        plugin = object.__new__(AttentionGatePlugin)
+        plugin.config = FakeConfig({"jev_timeout_seconds": 8.0})
+        plugin._states = {}
+        plugin._questions = lambda *a, **k: {"q": {"type": "noul"}}  # type: ignore[assignment]
+        plugin._build_state = lambda *a, **k: {"target_message": {"content": "x"}}  # type: ignore[assignment]
+
+        seen: dict[str, float] = {}
+
+        class Vision:
+            enabled = True
+
+            async def observe(self, urls, text="", source="", timeout=None):
+                seen["vision"] = float(timeout or 0)
+                return []
+
+        plugin._vision = Vision()
+        jev_timeout: list[float] = []
+
+        async def fake_call(state, questions, *, timeout=None):
+            jev_timeout.append(float(timeout or 0))
+            return {"answers": {}}
+
+        plugin._call_jev = fake_call  # type: ignore[assignment]
+        event = FakeEvent()
+        await plugin._judge(
+            event,
+            "123456789",
+            plugin._state("123456789"),
+            {
+                "message_id": "1",
+                "sender_name": "张三",
+                "content": "测试",
+                "image_urls": ["http://x/1.png"],
+            },
+            timeout=1.0,
+        )
+        self.assertLessEqual(seen["vision"], 0.4 + 1e-6)
+        self.assertLessEqual(jev_timeout[0], 1.0)
+
+    async def test_judge_skips_retry_when_budget_spent(self) -> None:
+        plugin = object.__new__(AttentionGatePlugin)
+        plugin.config = FakeConfig({"jev_timeout_seconds": 8.0})
+        plugin._states = {}
+        plugin._questions = lambda *a, **k: {"q": {"type": "noul"}}  # type: ignore[assignment]
+        plugin._build_state = lambda *a, **k: {"target_message": {"content": "x"}}  # type: ignore[assignment]
+        calls: list[int] = []
+
+        async def slow_422(state, questions, *, timeout=None):
+            calls.append(1)
+            time.sleep(0.45)
+            raise RuntimeError('HTTP 422: {"code":"JEV_UPSTREAM_REJECTED"}')
+
+        plugin._call_jev = slow_422  # type: ignore[assignment]
+        event = FakeEvent()
+        act, reason, _ = await plugin._judge(
+            event,
+            "123456789",
+            plugin._state("123456789"),
+            {"message_id": "1", "sender_name": "张三", "content": "测试"},
+            timeout=0.5,
+        )
+        self.assertFalse(act)
+        self.assertEqual(reason, "budget_exhausted")
+        self.assertEqual(len(calls), 1)
 
 
 if __name__ == "__main__":
