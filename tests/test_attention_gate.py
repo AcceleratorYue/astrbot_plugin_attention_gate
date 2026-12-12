@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -1637,6 +1638,47 @@ class MentionTests(unittest.IsolatedAsyncioTestCase):
             )._proactive_reply_mode(),
             "none",
         )
+
+
+class LogCleanupHookTests(unittest.TestCase):
+    """插件层的按日日志清理：启动强制扫一次，运行时每小时最多一次。"""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _plugin(self, values: dict) -> AttentionGatePlugin:
+        plugin = object.__new__(AttentionGatePlugin)
+        plugin.config = FakeConfig(values)
+        plugin._data_dir = self.root
+        return plugin
+
+    def _touch(self, name: str) -> Path:
+        path = self.root / name
+        path.write_text("{}\n", encoding="utf-8")
+        return path
+
+    def test_force_cleanup_removes_expired(self) -> None:
+        plugin = self._plugin({"log_retention_days": 3})
+        old = self._touch("decisions_20260101.jsonl")
+        plugin._cleanup_daily_logs(force=True)
+        self.assertFalse(old.exists())
+
+    def test_zero_disables(self) -> None:
+        plugin = self._plugin({"log_retention_days": 0})
+        old = self._touch("decisions_20260101.jsonl")
+        plugin._cleanup_daily_logs(force=True)
+        self.assertTrue(old.exists())
+
+    def test_rate_limited_without_force(self) -> None:
+        plugin = self._plugin({"log_retention_days": 3})
+        plugin._cleanup_daily_logs(force=True)
+        later = self._touch("decisions_20260102.jsonl")
+        plugin._cleanup_daily_logs()  # 一小时内不重复扫描
+        self.assertTrue(later.exists())
 
 
 class StateTests(unittest.TestCase):

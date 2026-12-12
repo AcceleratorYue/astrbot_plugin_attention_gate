@@ -971,6 +971,12 @@
     "default": 3,
     "hint": "启动时与写入过程中自动清理过期记录"
   },
+  "log_retention_days": {
+    "description": "【观测】按日日志保留天数",
+    "type": "int",
+    "default": 7,
+    "hint": "decisions / candidate_pool / send_gate_dryrun 三类按日 JSONL 超过该天数会在启动或运行时自动删除；0 表示不清理"
+  },
   "trace_store_content": {
     "description": "【追踪】在 trace 中保存消息正文",
     "type": "bool",

@@ -69,6 +69,7 @@ try:  # 包内加载
         make_result,
     )
     from .observability import TraceStore
+    from .observability.log_retention import cleanup_daily_logs
     from .observability.web_api import register_web_apis
     from .send_gate import (
         ACTION_DROP,
@@ -97,6 +98,7 @@ except ImportError:  # 兼容测试直接 import main 的场景
         make_result,
     )
     from observability import TraceStore  # type: ignore[no-redef]
+    from observability.log_retention import cleanup_daily_logs  # type: ignore[no-redef]
     from observability.web_api import register_web_apis  # type: ignore[no-redef]
     from send_gate import (  # type: ignore[no-redef]
         ACTION_DROP,
@@ -116,7 +118,7 @@ except ImportError:  # 兼容测试直接 import main 的场景
 decide_answers = decide_legacy
 
 PLUGIN_NAME = "astrbot_plugin_attention_gate"
-VERSION = "0.11.7"
+VERSION = "0.11.8"
 LOG = f"[{PLUGIN_NAME}]"
 
 DEFAULT_JEV_URL = "https://api.typesafe.ai/v1"
@@ -640,10 +642,31 @@ class AttentionGatePlugin(Star):
             self._endpoint_url(),
         )
 
+    def _cleanup_daily_logs(self, *, force: bool = False) -> None:
+        """按保留期清理按日 JSONL 日志，最多每小时扫一次。"""
+
+        now = time.monotonic()
+        if not force and now - _as_float(getattr(self, "_last_log_cleanup", 0.0), 0.0) < 3600:
+            return
+        self._last_log_cleanup = now
+        retention = _as_int(self._cfg("log_retention_days", 7), 7, 0)
+        if retention <= 0:
+            return
+        try:
+            removed = cleanup_daily_logs(self._data_dir_path(), retention)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("%s 清理历史日志失败: %s", LOG, exc)
+            return
+        if removed:
+            logger.info(
+                "%s 已清理 %s 个超过 %s 天的日志文件", LOG, len(removed), retention
+            )
+
     async def initialize(self) -> None:
         """插件激活时预热 ONNX；下载/加载放在后台，不阻塞 AstrBot 启动。"""
         # 先确保数据目录存在，trace 存储需要写入 SQLite。
         self._data_dir_path()
+        self._cleanup_daily_logs(force=True)
         self._traces()
         install_guard(predicate=self._should_block_private_capture)
         logger.info(
@@ -916,6 +939,7 @@ class AttentionGatePlugin(Star):
         return self._data_dir
 
     def _ledger(self, record: dict[str, Any]) -> None:
+        self._cleanup_daily_logs()
         try:
             path = self._data_dir_path() / f"decisions_{_dt.date.today():%Y%m%d}.jsonl"
             with path.open("a", encoding="utf-8") as fh:
