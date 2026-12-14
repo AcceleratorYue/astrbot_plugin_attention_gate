@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.11.9 (2026-12-15)
+修正主动回复提及 hook 的执行顺序，确保连续引用统计看到 smart_reply_tag 处理后的最终消息链。
+
+### 背景
+`on_decorating_result` 按 priority 降序执行。原注释写“排在 smart_reply_tag(100000) 之后”，但 `apply_proactive_mention` 的 priority=110000 实际先于 100000 执行：`_track_mention_streak` 在 `smart_reply_tag` 把 `[quote]`/`[at]` 标签转成真实 `Reply`/`At` 之前统计，模型通过标签选择的引用不会被计入连续引用；同时本插件先插入 Reply/At 也会让 `smart_reply_tag` 的 `skip_if_reply_exists` 跳过其标签处理。
+
+### 改动
+- `apply_proactive_mention` priority 110000 → 95000，并修正 docstring；
+- 新增 `tests/test_decorate_order.py` 锁定 90000 < 该 hook priority < 100000；
+- 主动回复 quote/at/none 模式行为不变；auto 模式下由 smart_reply_tag 先处理标签，本插件随后统计/兜底插入。
+
+### 测试
+`python -m unittest discover -s tests -p "test_*.py"` 全量通过（原 341 项 + 排序回归 2 项）。
+
 ## 0.11.8 (2026-12-13)
 新增按日日志保留期清理，避免插件数据目录无限增长。
 

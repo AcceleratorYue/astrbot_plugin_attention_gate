@@ -118,7 +118,7 @@ except ImportError:  # 兼容测试直接 import main 的场景
 decide_answers = decide_legacy
 
 PLUGIN_NAME = "astrbot_plugin_attention_gate"
-VERSION = "0.11.8"
+VERSION = "0.11.9"
 LOG = f"[{PLUGIN_NAME}]"
 
 DEFAULT_JEV_URL = "https://api.typesafe.ai/v1"
@@ -3318,12 +3318,13 @@ class AttentionGatePlugin(Star):
             state["consecutive_quote"] = 0
             state["consecutive_quote_at"] = 0.0
 
-    @filter.on_decorating_result(priority=110000)
+    @filter.on_decorating_result(priority=95000)
     async def apply_proactive_mention(self, event: AstrMessageEvent) -> None:
         """按配置给主动回复加引用 / @，或保持纯文本；不依赖第三方插件。
 
-        该 hook 排在 smart_reply_tag(100000) 之后，所以 auto 模式下也能看到
-        模型最终选择的形式，用来统计连续引用次数。
+        该 hook 排在 smart_reply_tag(100000) 之后、precheck(90000) 之前，
+        所以 auto 模式下也能看到模型通过标签写入 Reply/At 后的最终消息链，
+        用来统计连续引用次数并在锁定模式下兜底插入。
         """
 
         if not self._bool("enable", True):
