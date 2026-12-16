@@ -97,8 +97,11 @@ def decide_legacy(
 
     risk = _as_float(nouls.get("is_risky"), 0.0)
     moment = _as_float(nouls.get("is_good_moment"), 0.0)
+    # 未提问的题按中性处理：不要因为缺题把 moment 当成 0 而否决所有消息。
+    moment_given = "is_good_moment" in nouls
     persona = _as_float(nouls.get("is_persona_fit"), 0.0)
     group_topic = _as_float(nouls.get("is_group_topic_fit"), 0.0)
+    interest_known = "is_persona_fit" in nouls or "is_group_topic_fit" in nouls
     mentioned = _as_float(nouls.get("is_mentioned"), 0.0)
     continuation_p = _as_float(nouls.get("is_continuation"), 0.0)
     impulse = _as_float(nouls.get("is_impulse"), 0.0)
@@ -111,7 +114,7 @@ def decide_legacy(
 
     if risk >= th["is_risky"]:
         return False, f"risk({risk:.2f})"
-    if moment < th["is_good_moment"]:
+    if moment_given and moment < th["is_good_moment"]:
         return False, f"moment({moment:.2f})"
 
     # 这条消息是否已经明确属于别人：一对一互聊、指挥另一个 Bot、
@@ -141,7 +144,7 @@ def decide_legacy(
     interest_ok = (
         persona >= th["is_persona_fit"] or group_topic >= th["is_group_topic_fit"]
     )
-    if not interest_ok and mentioned < th["is_mentioned"]:
+    if interest_known and not interest_ok and mentioned < th["is_mentioned"]:
         return False, "interest_low"
 
     if (
@@ -205,8 +208,12 @@ def decide_semantic(
 
     risk = _as_float(nouls.get("is_risky"), 0.0)
     moment = _as_float(nouls.get("is_good_moment"), 0.0)
+    # 精简/自定义 judge_questions 时，缺题按中性处理：缺 moment 不否决，
+    # 人格与群话题都没问时才跳过兴趣否决，避免误杀全部消息。
+    moment_given = "is_good_moment" in nouls
     persona = _as_float(nouls.get("is_persona_fit"), 0.0)
     group_topic = _as_float(nouls.get("is_group_topic_fit"), 0.0)
+    interest_known = "is_persona_fit" in nouls or "is_group_topic_fit" in nouls
     mentioned = _as_float(nouls.get("is_mentioned"), 0.0)
     continuation_p = _as_float(nouls.get("is_continuation"), 0.0)
     impulse = _as_float(nouls.get("is_impulse"), 0.0)
@@ -277,7 +284,7 @@ def decide_semantic(
 
     soft: list[dict[str, Any]] = []
 
-    if moment < th["is_good_moment"]:
+    if moment_given and moment < th["is_good_moment"]:
         soft.append(
             _veto(
                 "moment",
@@ -333,7 +340,11 @@ def decide_semantic(
             )
         )
 
-    if not interest_ok and not (mention_active or impulse_active or continuation_active):
+    if (
+        interest_known
+        and not interest_ok
+        and not (mention_active or impulse_active or continuation_active)
+    ):
         soft.append(
             _veto(
                 "interest_low",

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.12.1 (2026-12-17)
+自定义或精简 `judge_questions` 时，缺失的问题按中性处理，避免把整条判定误杀成静默。
+
+### 背景
+`decide_semantic` / `decide_legacy` 在题表里没有 `is_good_moment` 时会把它当成 0 分参与「时机」软否决（severity=1.0）；用户如果把该题从 `judge_questions` 删掉（例如精简题数以降低决策模型 token 消耗），几乎所有消息都会被静默。人格与群话题两题都缺失时，也会被 `interest_low` 一刀切。
+
+### 改动
+- 未提问 `is_good_moment` 时跳过 moment 否决，不再按 0 分处理；
+- `is_persona_fit` 与 `is_group_topic_fit` 都未提问时跳过 `interest_low` 否决；只缺其一仍按另一题判断，保持原语义；
+- legacy 路径同步处理；默认 12 题配置下行为完全不变；
+- 新增 5 个测试覆盖缺 moment、缺兴趣题、八题精简题表、legacy 等价性；顺手修正 `tests/test_decorate_order.py` 导入排序与 `tests/test_service.py` 的 E402（lint）。
+
+### 测试
+349 个单元测试通过（新增 5 项），ruff 通过。
+
 ## 0.12.0 (2026-12-17)
 
 - 适配 AstrBot 4.30.5 官方插件间服务（`context.service`）：发布 `sendgate-control` 服务（`drop_buffered_message` / `stats`）并附带 `contract/sendgate-control/__init__.pyi` 类型存根；

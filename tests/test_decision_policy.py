@@ -541,5 +541,67 @@ class TraceIntegrationTests(unittest.TestCase):
             store.close()
 
 
+class TrimmedQuestionTests(unittest.TestCase):
+    """自定义 judge_questions（精简题数）时：缺题必须按中性处理，不能误杀。"""
+
+    def test_missing_moment_does_not_veto(self) -> None:
+        nouls = _nouls()
+        nouls.pop("is_good_moment")
+        result = _decide(nouls, 1.80)
+        self.assertEqual(result.action, ACTION_REPLY)
+        names = [item["name"] for item in result.soft_vetoes]
+        self.assertNotIn("moment", names)
+
+    def test_missing_moment_low_value_gives_value_low_not_moment_veto(self) -> None:
+        nouls = _nouls()
+        nouls.pop("is_good_moment")
+        result = _decide(nouls, 0.50)
+        self.assertEqual(result.action, ACTION_SILENCE)
+        self.assertIn("semantic:value_low", result.reason)
+        self.assertNotIn("moment", [item["name"] for item in result.soft_vetoes])
+
+    def test_missing_both_interest_questions_skips_interest_veto(self) -> None:
+        nouls = _nouls()
+        nouls.pop("is_persona_fit")
+        nouls.pop("is_group_topic_fit")
+        result = _decide(nouls, 1.80)
+        self.assertEqual(result.action, ACTION_REPLY)
+        self.assertNotIn("interest_low", [item["name"] for item in result.soft_vetoes])
+        low = _decide(nouls, 0.80)
+        self.assertEqual(low.action, ACTION_SILENCE)
+        self.assertIn("semantic:value_low", low.reason)
+
+    def test_legacy_missing_moment_and_interest_are_neutral(self) -> None:
+        nouls = _nouls()
+        nouls.pop("is_good_moment")
+        nouls.pop("is_persona_fit")
+        nouls.pop("is_group_topic_fit")
+        act, reason = decide_legacy(nouls, 2.0, False)
+        self.assertTrue(act, reason)
+        act, reason = decide_legacy(nouls, 1.0, False)
+        self.assertFalse(act)
+        self.assertIn("value_low", reason)
+
+    def test_eight_question_set_replies_and_waits_normally(self) -> None:
+        kept = (
+            "is_mentioned",
+            "is_directed_elsewhere",
+            "has_reply_hook",
+            "is_answer_seeking",
+            "is_persona_fit",
+            "is_group_topic_fit",
+            "is_risky",
+        )
+        trimmed = {k: _nouls()[k] for k in kept}
+        # 8 题时没有 is_complete_turn：缺省按“已说完”，不再产生 wait。
+        result = _decide(trimmed, 1.80)
+        self.assertEqual(result.action, ACTION_REPLY)
+        # 低价值且无钩子时仍然正常否决。
+        trimmed["has_reply_hook"] = 0.20
+        result = _decide(trimmed, 1.80)
+        self.assertEqual(result.action, ACTION_SILENCE)
+        self.assertIn("low_reply_hook", result.reason)
+
+
 if __name__ == "__main__":
     unittest.main()

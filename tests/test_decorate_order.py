@@ -9,8 +9,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-import main  # noqa: E402,F401  # 触发 handler 注册
 from astrbot.core.star.star_handler import star_handlers_registry  # noqa: E402
+
+import main  # noqa: E402,F401  # 触发 handler 注册
 
 # 外部插件 astrbot_plugin_smart_reply_tag 的 on_decorating_result 约定值
 SMART_REPLY_TAG_PRIORITY = 100000

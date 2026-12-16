@@ -6,11 +6,11 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from astrbot.core.star.plugin_service import PluginServiceRegistry
-from astrbot.core.star.star import StarMetadata
-from astrbot.core.utils.plugin_scope import plugin_scope
+from astrbot.core.star.plugin_service import PluginServiceRegistry  # noqa: E402
+from astrbot.core.star.star import StarMetadata  # noqa: E402
+from astrbot.core.utils.plugin_scope import plugin_scope  # noqa: E402
 
-import main as ag_main
+import main as ag_main  # noqa: E402
 
 
 class AttentionGateServiceTests(unittest.IsolatedAsyncioTestCase):
