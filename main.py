@@ -118,6 +118,7 @@ class _HabitatBridge:
         self.ready = False
 
 try:  # 包内加载
+    from . import local_gate
     from .decision import (
         ACTION_REPLY,
         ACTION_SILENCE,
@@ -147,6 +148,7 @@ try:  # 包内加载
     from .send_gate.onnx_rhythm import OnnxRhythm
     from .vision import VisionObserver
 except ImportError:  # 兼容测试直接 import main 的场景
+    import local_gate  # type: ignore[no-redef]
     from decision import (  # type: ignore[no-redef]
         ACTION_REPLY,
         ACTION_SILENCE,
@@ -180,7 +182,7 @@ except ImportError:  # 兼容测试直接 import main 的场景
 decide_answers = decide_legacy
 
 PLUGIN_NAME = "astrbot_plugin_attention_gate"
-VERSION = "0.12.1"
+VERSION = "0.12.2"
 LOG = f"[{PLUGIN_NAME}]"
 
 DEFAULT_JEV_URL = "https://api.typesafe.ai/v1"
@@ -2206,6 +2208,109 @@ class AttentionGatePlugin(Star):
             return True, f"impulse_cue_bypass(rerank={rerank:.2f})"
         return False, f"rerank_low({rerank:.2f})"
 
+    # ------------------------------------------------------------------
+    # 本地二筛（调用 Jev 前的轻量闸门）
+    # ------------------------------------------------------------------
+
+    def _local_gate_mode(self) -> str:
+        raw = str(self._cfg("local_gate_mode", "off") or "off").strip().lower()
+        return raw if raw in local_gate.LOCAL_GATE_MODES else "off"
+
+    def _local_gate_threshold(self) -> float:
+        value = _as_float(
+            self._cfg("local_gate_threshold", local_gate.DEFAULT_THRESHOLD),
+            local_gate.DEFAULT_THRESHOLD,
+        )
+        return max(0.001, min(0.95, value))
+
+    def _local_gate_model(self) -> dict[str, Any] | None:
+        raw = str(
+            self._cfg("local_gate_model_path", local_gate.DEFAULT_MODEL_FILE) or ""
+        ).strip() or local_gate.DEFAULT_MODEL_FILE
+        path = Path(raw)
+        if not path.is_absolute():
+            path = self._data_dir_path() / path
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            mtime = None
+        cache = getattr(self, "_local_gate_cache", None)
+        key = (str(path), mtime)
+        if isinstance(cache, dict) and cache.get("key") == key:
+            return cache.get("model")
+        model = local_gate.load_model(path) if mtime is not None else None
+        self._local_gate_cache = {"key": key, "model": model}
+        if model is None:
+            logger.warning("%s 本地二筛模型不可用（%s），按未启用处理", LOG, path)
+        return model
+
+    @staticmethod
+    def _local_gate_idle(state: dict[str, Any]) -> dict[str, Any]:
+        now = time.time()
+        last_proactive = _as_float(state.get("last_proactive_at"), 0.0)
+        since_last = now - (last_proactive or _as_float(state.get("created_at"), now))
+        return {
+            "seconds_since_last_proactive": max(0, int(since_last)),
+            "messages_since_last_proactive": _as_int(
+                state.get("messages_since_proactive"), 0, 0
+            ),
+            "last_proactive_got_reply": bool(
+                state.get("last_proactive_got_reply", False)
+            ),
+        }
+
+    def _local_gate_evaluate(
+        self,
+        event: Any,
+        group_id: str,
+        state: dict[str, Any],
+        target: dict[str, Any],
+        prefilter_reason: str = "",
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        """返回 (gate_info, 预 Jev 本地信号)；未启用或模型不可用时返回 (None, None)。"""
+
+        mode = self._local_gate_mode()
+        if mode == "off":
+            return None, None
+        model = self._local_gate_model()
+        if model is None:
+            return None, None
+        try:
+            signals = local_semantic_signals(
+                target,
+                self._buffer_after(state, target),
+                last_bot_reply=str(state.get("last_bot_reply") or ""),
+            )
+            pool = self._pool_info(event)
+            pool_payload = None
+            if isinstance(pool, dict):
+                pool_payload = {
+                    "score": pool.get("score"),
+                    "signals": pool.get("signals") or [],
+                    "merged_count": pool.get("merged_count", 1),
+                }
+            features = local_gate.build_features(
+                content=target.get("content"),
+                prefilter_reason=prefilter_reason,
+                signals=signals,
+                pool=pool_payload,
+                idle=self._local_gate_idle(state),
+                bot_names=self._bot_names(),
+            )
+            score = float(local_gate.predict_proba(model, features))
+        except Exception as exc:  # noqa: BLE001 - 闸门异常一律放行
+            logger.debug("%s 本地二筛计算失败，跳过闸门: %s", LOG, exc)
+            return None, None
+        threshold = self._local_gate_threshold()
+        info = {
+            "mode": mode,
+            "score": round(score, 4),
+            "threshold": threshold,
+            "would_skip": bool(score < threshold),
+            "model": str(model.get("trained_on") or ""),
+        }
+        return info, signals
+
     def _bot_names(self) -> list[str]:
         raw = self._cfg("bot_names", None)
         names: list[str] = []
@@ -2268,11 +2373,37 @@ class AttentionGatePlugin(Star):
         target: dict[str, Any],
         *,
         timeout: float | None = None,
+        prefilter_reason: str = "",
     ) -> tuple[bool, str, dict[str, Any]]:
         self_id = str(event.get_self_id() or "")
         questions = self._questions(self_id, group_id)
         if not questions:
             return False, "no_questions", {}
+        # 本地二筛：在调用 Jev 之前先做一次零成本预测；enforce 且低分时直接静默。
+        gate_info, gate_signals = self._local_gate_evaluate(
+            event, group_id, state, target, prefilter_reason
+        )
+        if (
+            gate_info is not None
+            and gate_info.get("mode") == "enforce"
+            and gate_info.get("would_skip")
+        ):
+            gate_decision = make_result(
+                ACTION_SILENCE,
+                0.0,
+                f"local_gate_low({gate_info['score']:.2f}<{gate_info['threshold']:.2f})",
+                decision_policy="local_gate",
+                details={"local_gate": gate_info, "signals": gate_signals or {}},
+            )
+            return (
+                False,
+                gate_decision.reason,
+                {
+                    "local_gate": gate_info,
+                    "signals": gate_signals or {},
+                    "decision": gate_decision.to_dict(),
+                },
+            )
         # 视觉、Jev、422 重试共享同一个 deadline，不再各拿一份完整超时。
         total_budget = self._judge_budget(timeout)
         deadline = time.monotonic() + total_budget
@@ -2386,19 +2517,18 @@ class AttentionGatePlugin(Star):
                 ),
                 details={"signals": signals, "nouls": nouls},
             )
-        return (
-            act,
-            decision.reason,
-            {
-                "nouls": nouls,
-                "reply_value": score,
-                "idle": state_view.get("idle_state", {}),
-                "answers": answers,
-                "signals": signals,
-                "image_observations": image_observations,
-                "decision": decision.to_dict(),
-            },
-        )
+        detail: dict[str, Any] = {
+            "nouls": nouls,
+            "reply_value": score,
+            "idle": state_view.get("idle_state", {}),
+            "answers": answers,
+            "signals": signals,
+            "image_observations": image_observations,
+            "decision": decision.to_dict(),
+        }
+        if gate_info is not None:
+            detail["local_gate"] = gate_info
+        return act, decision.reason, detail
 
     # ------------------------------------------------------------------
     # 触发
@@ -3110,10 +3240,22 @@ class AttentionGatePlugin(Star):
                 _as_float(self._cfg("candidate_pool_window_seconds", 8.0), 8.0),
             )
             chosen = await self._candidate_pool_wait(pool_handle, pool_window)
+            pool_score = 0.0
+            pool_signals: list[str] = []
+            pool_merged = 1
+            if isinstance(pool_handle, dict):
+                pool_score = _as_float(pool_handle.get("score"), 0.0)
+                pool_signals = [
+                    str(item) for item in (pool_handle.get("signals") or [])
+                ]
+                pool_merged = _as_int(pool_handle.get("merged_count"), 1, 1)
             pool_info = {
                 "pool_id": str(pool_handle.get("pool_id") or ""),
                 "chosen": str(pool_handle.get("message_id") or "") if chosen else "",
                 "fallback": bool(pool_handle.get("fallback")),
+                "score": pool_score,
+                "signals": pool_signals,
+                "merged_count": pool_merged,
             }
             if not chosen:
                 ledger = {
@@ -3260,7 +3402,9 @@ class AttentionGatePlugin(Star):
             return
 
         try:
-            act, reason, detail = await self._judge(event, group_id, state, target)
+            act, reason, detail = await self._judge(
+                event, group_id, state, target, prefilter_reason=prefilter_reason
+            )
         except Exception:
             state["cooldown_until"] = cooldown_prev
             raise
@@ -3698,6 +3842,7 @@ class AttentionGatePlugin(Star):
                 state,
                 target,
                 timeout=budget or None,
+                prefilter_reason=prefilter_reason,
             )
         except asyncio.CancelledError:
             self._restore_active_candidate_cooldown(event)

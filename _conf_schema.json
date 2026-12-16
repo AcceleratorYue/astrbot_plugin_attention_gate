@@ -461,6 +461,29 @@
     "default": true,
     "hint": "先向量匹配，低相关消息不调用 Jev；突发冲动由关键词/标点提示放行"
   },
+  "local_gate_mode": {
+    "description": "【本地二筛】调用判断模型前的本地闸门",
+    "type": "string",
+    "options": [
+      "off",
+      "shadow",
+      "enforce"
+    ],
+    "default": "off",
+    "hint": "off 关闭；shadow 只打分并写入判定日志、仍调用 Jev（用于校准阈值）；enforce 分数低于阈值时跳过 Jev 调用、直接记 local_gate_low 静默。需要 local_gate_model_path 指向训练好的模型文件"
+  },
+  "local_gate_threshold": {
+    "description": "【本地二筛】跳过阈值",
+    "type": "float",
+    "default": 0.04,
+    "hint": "模型预测 P(值得回复) 低于该值时跳过 Jev（仅 enforce 生效）；建议先用 shadow 校准"
+  },
+  "local_gate_model_path": {
+    "description": "【本地二筛】模型文件路径",
+    "type": "string",
+    "default": "local_gate_model.json",
+    "hint": "相对插件数据目录或绝对路径；文件缺失/损坏/特征不匹配时自动按未启用处理（fail-open）。训练脚本：tools/train_local_gate.py"
+  },
   "embedding_provider_id": {
     "description": "【预筛】Embedding Provider ID",
     "type": "string",

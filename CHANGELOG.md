@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.12.2 (2026-12-17)
+新增调用判断模型前的本地二筛（local gate）：用本地逻辑回归先预测「值不值得送判断模型」，减少无效判定调用。
+
+### 背景
+判断模型按 token 或按次计费后，每天约 1,100 次判定里约 88% 最终都是静默。这些调用可以用调用前已有的本地信息先筛掉一部分；离线回测（12-10~12-16 数据，时间切分）保留约 85% 调用时可保住约 96–97% 的回复，即省约 15% 判定调用。
+
+### 改动
+- 新增 `local_gate.py`：特征提取、模型校验与纯 Python 逻辑回归推理；特征全部来自调用判断模型前已有的本地信息（预筛通道/分数、文本特征、本地语义信号、候选池分数/信号、空闲状态）；
+- `_judge` 接入闸门，新增配置 `local_gate_mode`（`off` 默认 / `shadow` / `enforce`）、`local_gate_threshold`（默认 `0.04`）、`local_gate_model_path`（默认 `local_gate_model.json`，相对插件数据目录）：`shadow` 只打分并写入 `judge.local_gate`、不改变行为；`enforce` 预测分低于阈值时跳过判断模型调用并直接 `local_gate_low` 静默；模型缺失/损坏/特征不匹配时 fail-open，不阻断判定；
+- 候选池 `pool_info` 增加 `score` / `signals` / `merged_count`，供闸门与日志使用（`judge.local_gate` 记录 `mode / score / threshold / would_skip`）；
+- 新增 `tools/train_local_gate.py` 离线训练脚本（读 `decisions_*.jsonl` + `candidate_pool_*.jsonl`，输出模型 JSON 并打印 holdout 的 keep%/recall 曲线）；
+- 新增 9 个测试：特征顺序与映射、预筛解析、模型校验、缺失/损坏模型 fail-open、shadow、enforce 跳过与放行。
+
+### 测试
+358 个单元测试通过（新增 9 项），ruff 通过。
+
 ## 0.12.1 (2026-12-17)
 自定义或精简 `judge_questions` 时，缺失的问题按中性处理，避免把整条判定误杀成静默。
 
