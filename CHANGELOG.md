@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.12.0 (2026-12-17)
+
+- 适配 AstrBot 4.30.5 官方插件间服务（`context.service`）：发布 `sendgate-control` 服务（`drop_buffered_message` / `stats`）并附带 `contract/sendgate-control/__init__.pyi` 类型存根；
+- 挂载 `@requires_services` 协作组件探测 `context_aware`（`context-cleanup`）与 `inner_habitat`（`habitat-state`），`_use_target_only_prompt` 优先走官方服务并在旧环境兜底目录检查；
+- `_conf_schema.json` 为 `decision_provider_id`、`embedding_provider_id`、`rerank_provider_id`、`vision_provider_id` 增加 AstrBot 4.30.5 `_special` 模型选择器。
+
 ## 0.11.9 (2026-12-15)
 修正主动回复提及 hook 的执行顺序，确保连续引用统计看到 smart_reply_tag 处理后的最终消息链。
 

@@ -118,7 +118,8 @@
     "description": "【判断模型】AstrBot 判断模型 Provider ID",
     "type": "string",
     "default": "",
-    "hint": "填写 AstrBot「提供商 → 判断模型」中已启用 Provider 的 ID；留空使用 AstrBot 当前默认判断模型。decision_backend=legacy 时忽略"
+    "hint": "填写 AstrBot「提供商 → 判断模型」中已启用 Provider 的 ID；留空使用 AstrBot 当前默认判断模型。decision_backend=legacy 时忽略",
+    "_special": "select_provider_decision"
   },
   "persona": {
     "description": "【人格与话题】人格描述（发给 Jev）",
@@ -464,13 +465,15 @@
     "description": "【预筛】Embedding Provider ID",
     "type": "string",
     "default": "",
-    "hint": "AstrBot 中已配置的 embedding 提供商 ID；留空则跳过向量预筛"
+    "hint": "AstrBot 中已配置的 embedding 提供商 ID；留空则跳过向量预筛",
+    "_special": "select_provider_embedding"
   },
   "rerank_provider_id": {
     "description": "【预筛】Rerank Provider ID",
     "type": "string",
     "default": "",
-    "hint": "边界分数时用于二次排序；留空跳过 rerank"
+    "hint": "边界分数时用于二次排序；留空跳过 rerank",
+    "_special": "select_provider_rerank"
   },
   "embedding_threshold": {
     "description": "【预筛】Embedding 高相关阈值",
@@ -921,7 +924,8 @@
     "description": "【图片视觉】视觉模型 Provider ID",
     "type": "string",
     "default": "",
-    "hint": "留空时回退到当前会话主模型（仅当它支持图片）；填写 AstrBot 中已注册的多模态 Provider"
+    "hint": "留空时回退到当前会话主模型（仅当它支持图片）；填写 AstrBot 中已注册的多模态 Provider",
+    "_special": "select_provider"
   },
   "vision_timeout_seconds": {
     "description": "【图片视觉】单次视觉调用超时（秒）",

@@ -55,6 +55,68 @@ except Exception:  # pragma: no cover - AstrBot < 4.30
     DECISION_API_AVAILABLE = False
 from astrbot.api.star import Context, Star, StarTools
 
+try:
+    from .service_compat import (
+        ServiceRequirement,
+        attach_component,
+        probe_service,
+        provide_services,
+        requires_services,
+    )
+    from .service_protocol import SendGateControlService
+except ImportError:  # pragma: no cover - 顶层脚本导入兜底
+    from service_compat import (  # type: ignore[no-redef]
+        ServiceRequirement,
+        attach_component,
+        probe_service,
+        provide_services,
+        requires_services,
+    )
+    from service_protocol import SendGateControlService  # type: ignore[no-redef]
+
+
+class _SendGateControlImpl:
+    def __init__(self, plugin: "AttentionGatePlugin") -> None:
+        self._plugin = plugin
+
+    async def drop_buffered_message(self, session_id: str, message_id: str) -> bool:
+        return self._plugin.drop_buffered_message(session_id, message_id)
+
+    async def stats(self) -> dict[str, Any]:
+        try:
+            data = self._plugin._send_gate.stats()
+            return dict(data) if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+
+@requires_services(
+    [ServiceRequirement("cleanup", "木有知/astrbot_plugin_context_aware", "context-cleanup")]
+)
+class _ContextAwareBridge:
+    def __init__(self) -> None:
+        self.ready = False
+
+    async def on_services_ready(self) -> None:
+        self.ready = True
+
+    async def on_services_lost(self) -> None:
+        self.ready = False
+
+
+@requires_services(
+    [ServiceRequirement("habitat", "acceleratoryue/astrbot_plugin_inner_habitat", "habitat-state")]
+)
+class _HabitatBridge:
+    def __init__(self) -> None:
+        self.ready = False
+
+    async def on_services_ready(self) -> None:
+        self.ready = True
+
+    async def on_services_lost(self) -> None:
+        self.ready = False
+
 try:  # 包内加载
     from .decision import (
         ACTION_REPLY,
@@ -118,7 +180,7 @@ except ImportError:  # 兼容测试直接 import main 的场景
 decide_answers = decide_legacy
 
 PLUGIN_NAME = "astrbot_plugin_attention_gate"
-VERSION = "0.11.9"
+VERSION = "0.12.0"
 LOG = f"[{PLUGIN_NAME}]"
 
 DEFAULT_JEV_URL = "https://api.typesafe.ai/v1"
@@ -631,6 +693,8 @@ class AttentionGatePlugin(Star):
         )
         self._msg_embedding_cache: OrderedDict[str, list[float]] = OrderedDict()
         self._profile_embedding_cache: dict[str, tuple[str, list[list[float]]]] = {}
+        self._context_aware_bridge = _ContextAwareBridge()
+        self._habitat_bridge = _HabitatBridge()
         logger.info(
             "%s v%s 已加载 | mode=%s | policy=%s | groups=%s | model=%s | endpoint=%s",
             LOG,
@@ -663,7 +727,10 @@ class AttentionGatePlugin(Star):
             )
 
     async def initialize(self) -> None:
-        """插件激活时预热 ONNX；下载/加载放在后台，不阻塞 AstrBot 启动。"""
+        """插件激活时发布官方插件服务、挂载协作组件并预热 ONNX。"""
+        provide_services(self.context, (SendGateControlService, _SendGateControlImpl(self)))
+        attach_component(self.context, self._context_aware_bridge)
+        attach_component(self.context, self._habitat_bridge)
         # 先确保数据目录存在，trace 存储需要写入 SQLite。
         self._data_dir_path()
         self._cleanup_daily_logs(force=True)
@@ -2361,7 +2428,21 @@ class AttentionGatePlugin(Star):
             return True
         if mode == "full":
             return False
-        # auto: 运行目录中存在 context_aware 时，上下文交给它注入，避免重复。
+        # auto: 优先通过官方插件服务或注册表检查 context_aware 是否启用；旧环境回退目录检查。
+        ctx = getattr(self, "context", None)
+        bridge = getattr(self, "_context_aware_bridge", None)
+        if (bridge is not None and bridge.ready) or probe_service(
+            ctx, "木有知/astrbot_plugin_context_aware", "context-cleanup"
+        ):
+            return True
+        try:
+            getter = getattr(ctx, "get_registered_star", None)
+            if callable(getter):
+                meta = getter("astrbot_plugin_context_aware")
+                if meta is not None and getattr(meta, "activated", False):
+                    return True
+        except Exception:
+            pass
         try:
             return (
                 Path(__file__).resolve().parent.parent / "astrbot_plugin_context_aware"
