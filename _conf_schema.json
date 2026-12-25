@@ -521,14 +521,15 @@
   "followup_judge_provider_id": {
     "description": "【续聊窗口】续聊判别聊天模型 Provider ID",
     "type": "string",
-    "default": "starryapi_glm/glm-5.3-flash",
-    "hint": "第 1 段判别「是否有续聊价值」用的聊天模型（非 Jev）；留空回退当前主聊模型"
+    "default": "",
+    "hint": "第 1 段判别「是否有续聊价值」用的聊天模型（非 Jev）；留空默认跟随当前会话主聊模型，也可选择任意聊天模型 Provider",
+    "_special": "select_provider"
   },
   "followup_judge_timeout_seconds": {
     "description": "【续聊窗口】续聊判别超时（秒）",
     "type": "float",
     "default": 30.0,
-    "hint": "默认 30 秒（glm-5.3-flash 实测部分请求 15 秒内返回不全）；超时或异常一律视为不接（fail-silent）"
+    "hint": "默认 30 秒；超时或异常一律视为不接（fail-silent）"
   },
   "followup_reply_timeout_seconds": {
     "description": "【续聊窗口】等待实际回复发出的超时（秒）",

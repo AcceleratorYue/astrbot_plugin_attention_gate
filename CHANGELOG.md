@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.12.5 (2026-12-25)
+默认配置去个人化（不写死任何本地部署的 Provider ID），并明确 AstrBot 4.30+ 各子版本的兼容性声明。
+
+### 改动
+- **默认配置去个人化**：`followup_judge_provider_id` 默认值由本机示例模型改为空字符串 ``（留空时自动跟随当前会话的主聊模型 `context.get_current_chat_provider_id`），并加入通用聊天模型选择器 `_special: "select_provider"`；清理 README 与 schema hint 中写死本机模型名的示例；仓库其它默认项（`bot_names`、`persona`、`interest_groups`、`other_bot_ids`、`group_topic_schemes` 等）核对为通用值，不含人格或群号硬编码。本机已自定义的 Provider 配置不受升级影响；
+- **兼容性声明完善**：明确当前 0.12.x 面向 **AstrBot `>=4.30,<5`**、不支持 `<=4.29`（需用 `v0.10.1`）；细分 `4.30.0–4.30.3`（基础门控可用，`context.service` 插件间服务降级跳过，续聊原生唤醒不支持时 fail-silent）、`4.30.4`（支持插件间服务）与 `>=4.30.5`（支持 `_special` 选择器，推荐完整环境）的行为边界；
+- **文档修正**：更新 README 兼容性表、`metadata.yaml` 说明，修正文档里过时的「插件配置不支持判断模型下拉选择」与旧版本范围表述。
+
+### 测试
+新增默认去个人化与空 provider 回退测试，全量测试通过，ruff 通过。
+
 ## 0.12.4 (2026-12-25)
 续聊判别超时默认放宽至 30 秒，并补齐续聊台账的 `time` 字段。
 

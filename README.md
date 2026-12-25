@@ -27,7 +27,10 @@ AstrBot 的消息发送门控插件（v0.12.4）。它把“要不要主动接�
 
 ## 兼容性：AstrBot 版本与插件版本
 
-> **AstrBot 4.30 及以上请使用 v0.10.2 及以上版本（含 v0.11.x）；AstrBot 4.29 及以下请使用 v0.10.1。**
+> **当前版本（v0.12.5）基于 AstrBot 4.30 及以上设计，元数据声明 `>=4.30,<5`，不兼容 AstrBot 4.29 及以下。**
+> - **AstrBot 4.29 及以下**：请使用 **v0.10.1**（元数据 `>=4.29,<4.30`）。
+> - **AstrBot 4.30.0 – 4.30.3**：可使用 `>=4.30` 的 0.10.2 / 0.11.x / 0.12.x。基础门控与判定可用；v0.12.x 的官方插件间服务（`context.service`，4.30.4 引入）自动降级跳过，续聊退避窗口若遇宿主不支持原生唤醒则 fail-silent 不触发回复。
+> - **AstrBot 4.30.4 – 4.30.5+**：支持官方插件间服务（`>=4.30.4`）；**推荐 `>=4.30.5`**（支持 WebUI 判断模型等 `_special` Provider 选择器，完整支持续聊退避窗口原生管线，本版在 4.30.5 实测）。
 
 AstrBot 4.30 重写了原生 follow-up 的实现：
 
@@ -38,10 +41,12 @@ AstrBot 4.30 重写了原生 follow-up 的实现：
 
 **AstrBot 4.30 及以上请使用 v0.10.2 及以上版本的新逻辑**：只有发送门控窗口还有未释放的 root 时才拦截并合并；root 释放、模型开始生成后放行 steering，把追加消息合并进当前轮次，只回一条。
 
-| AstrBot 版本 | 插件版本 | 私聊 follow-up 行为 |
+| AstrBot 版本 | 插件版本 | 行为与支持范围 |
 | --- | --- | --- |
-| ≤ 4.29 | v0.10.1 | 拦截旧式 capture，交回发送门控合并 |
-| ≥ 4.30 | v0.10.2 及以上（含 v0.11.x） | 门控窗口内拦截合并；生成期间交给 steering 合并进当前轮 |
+| ≤ 4.29 | **v0.10.1**（`>=4.29,<4.30`） | 拦截旧式 capture，交回发送门控合并；**不支持** 0.10.2+ 与当前 0.12.x |
+| 4.30.0 – 4.30.3 | v0.10.2 及以上（`>=4.30,<5`） | 门控窗口内拦截合并，生成期间交给 steering；v0.12.x 插件间服务降级跳过 |
+| 4.30.4 | v0.12.x | 含官方插件间服务；`_special` 判断模型选择器在部分子版本不可用时可手填 ID |
+| **≥ 4.30.5（推荐）** | **v0.12.x（当前 v0.12.5）** | 完整支持插件间服务、Provider 选择器、续聊退避窗口原生 pipeline |
 
 ---
 
@@ -97,7 +102,7 @@ AstrBot 4.30 重写了原生 follow-up 的实现：
 工作流程：
 
 1. **开启时机**：插件发出主动回复，或（默认开启 `followup_after_main_reply`）主线 LLM 回复后；
-2. **退避收集**：按 `followup_backoff_seconds`（默认 `[30, 60, 90]`）依次等待互不重叠的时间段；每档结束时把这一小段时间内的新消息整合成一块（保留时间与 `[引用...]`、`[At:...]` 对象关系，附上机器人上一句话）交给 `followup_judge_provider_id`（默认 `glm-5.3-flash`）判别；空窗口直接跳过不调模型；
+2. **退避收集**：按 `followup_backoff_seconds`（默认 `[30, 60, 90]`）依次等待互不重叠的时间段；每档结束时把这一小段时间内的新消息整合成一块（保留时间与 `[引用...]`、`[At:...]` 对象关系，附上机器人上一句话）交给 `followup_judge_provider_id`（默认留空，跟随当前会话主聊模型）判别；空窗口直接跳过不调模型；
 3. **判不接**：进入下一档退避；全部档位都不接 → 关闭窗口；
 4. **判值得接**：通过官方 `AgentWakeupEvent(source="plugin")` 走原生 AstrBot pipeline 生成并发送回复（人格、记忆、分段、keep_silent 等照常生效）；真正发出后（`after_message_sent`）重开一轮新退避链；模型调 `keep_silent` 或超时未发出则当本档未接上、继续下一档；
 5. **安全护栏**：判别超时/异常/无法解析一律 fail-silent（不接）；窗口期间有人 @/引用/喊唤醒词找机器人立即取消窗口让位主线；窗口激活期间暂停该群旧 Jev 主动插话判定；连续自动跟进受 `followup_max_chain_rounds`（默认 4）与 `followup_max_chain_seconds`（默认 900 秒）封顶。
@@ -108,7 +113,7 @@ AstrBot 4.30 重写了原生 follow-up 的实现：
 | `followup_after_main_reply` | 主线回复后是否也开启，默认 `true`（覆盖全聊天环境）；设 `false` 则仅主动回复后开启 |
 | `followup_backoff_seconds` | 退避梯度（秒），默认 `[30, 60, 90]` |
 | `followup_max_chain_rounds` / `followup_max_chain_seconds` | 连续自动跟进最大轮数（默认 4）/ 最长总时长（默认 900 秒） |
-| `followup_judge_provider_id` / `followup_judge_timeout_seconds` | 第 1 段判别模型（默认 `starryapi_glm/glm-5.3-flash`）与超时（默认 30 秒） |
+| `followup_judge_provider_id` / `followup_judge_timeout_seconds` | 第 1 段判别模型（默认留空，跟随当前会话主聊模型；可用选择器指定任意聊天模型）与超时（默认 30 秒） |
 | `followup_reply_timeout_seconds` | 等待实际回复发出的超时（默认 120 秒） |
 | `followup_respect_quiet_hours` | 遵守 quiet_hours 静默时段，默认 `true` |
 | `followup_ignore_uids` | 额外不进续聊缓存的 QQ 号（默认空，**不会改动 `other_bot_ids`**） |
@@ -238,7 +243,7 @@ AstrBot/data/plugins/astrbot_plugin_attention_gate
 ### 运行环境
 
 ```text
-AstrBot >=4.30,<5（4.29 及以下请使用 v0.10.1）
+AstrBot >=4.30,<5（推荐 >=4.30.5；插件间服务 >=4.30.4；4.29 及以下请使用 v0.10.1）
 平台适配器：aiocqhttp（OneBot v11）
 ```
 
@@ -725,7 +730,7 @@ precheck 的 LLM 二次重判（对生成期间的新消息重新调用模型判
 - 0.11.7 文档：新增「实测效果」章节，整理真实部署的观察数据。
 - 0.11.8 新增按日日志保留期清理，避免 JSONL 无限增长。
 - 0.11.9 修正主动提及 hook 排序（110000 → 95000），确保排在 smart_reply_tag(100000) 之后、precheck(90000) 之前。
-- 版本与 AstrBot 对应：**0.10.1 仅适用于 AstrBot < 4.30**（元数据 `>=4.29,<4.30`）；**0.10.2 及以上（含 0.11.x）用于 AstrBot >= 4.30**（元数据 `>=4.30,<5`）。
+- 版本与 AstrBot 对应：**0.10.1 仅适用于 AstrBot < 4.30**（元数据 `>=4.29,<4.30`）；**0.10.2 及以上（含 0.11.x、0.12.x）用于 AstrBot >= 4.30**（元数据 `>=4.30,<5`；官方插件间服务需 >=4.30.4，`_special` 选择器需 >=4.30.5）。
 
 ### 自动迁移规则
 
@@ -949,7 +954,7 @@ shadow would act: ...
 - 群聊中同发送者的原生 follow-up capture 仍可能在 `OnWaitingLLMRequest` 之前消费消息；私聊在门控窗口内由 `send_gate_block_native_followup_private` 阻止，窗口外交给 AstrBot steering 合并进当前轮；
 - 图片仍作为附件和合并内容交给主模型；视觉摘要只注入 Jev state，不改变原始请求的图片；
 - 重启 AstrBot 后内存缓冲、窗口状态、视觉摘要缓存会清空；
-- 插件配置暂不提供判断模型下拉选择：AstrBot 4.30.x 的插件配置只支持 chat / STT / TTS 的 Provider 选择器，判断模型需要填写 Provider ID（启动日志会列出当前可用的判断模型 ID）；ID 填错时 `auto` 回退 Jev，`astrbot` 模式直接 pass；
+- 判断 / 向量 / 重排 / 视觉 / 续聊判别模型均可通过 Provider ID 配置；在支持 `_special` 选择器的 AstrBot（`>=4.30.5`）中也可在下拉框直接选择 Provider，续聊判别模型（`followup_judge_provider_id`）留空时跟随当前会话主聊模型。判断模型 ID 填错时 `decision_backend=auto` 回退插件内 Jev 服务，`astrbot` 模式直接 pass；
 - 不依赖 `astrbot_plugin_debounce`，也不与其共享目录；同一群只保留一个回复闸门。
 
 ---

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 import time
 import unittest
@@ -381,7 +382,12 @@ class FollowUpPluginIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.llm_calls = []
 
             def get_provider_by_id(self, pid):
+                if pid == "missing_provider":
+                    return None
                 return SimpleNamespace(id=pid)
+
+            async def get_current_chat_provider_id(self, umo):
+                return "current_main_chat_model"
 
             def get_platform_inst(self, pid):
                 return SimpleNamespace(meta=lambda: meta)
@@ -411,6 +417,22 @@ class FollowUpPluginIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(rec["reason"].startswith("semantic:"))
         self.assertEqual(rec["action"], "followup_judge")
         self.assertIsInstance(rec.get("time"), str) and self.assertTrue(rec["time"])
+
+    async def test_plugin_followup_judge_default_falls_back_to_main_chat(self) -> None:
+        p = self._plugin({"followup_judge_provider_id": ""})
+        d = await p._followup_judge("123", "话", [_rec("m", "接话")])
+        self.assertTrue(d["should_reply"])
+        self.assertEqual(
+            p.context.llm_calls[0]["chat_provider_id"], "current_main_chat_model"
+        )
+
+    async def test_plugin_followup_judge_missing_provider_falls_back(self) -> None:
+        p = self._plugin({"followup_judge_provider_id": "missing_provider"})
+        d = await p._followup_judge("123", "话", [_rec("m", "接话")])
+        self.assertTrue(d["should_reply"])
+        self.assertEqual(
+            p.context.llm_calls[0]["chat_provider_id"], "current_main_chat_model"
+        )
 
     async def test_plugin_followup_judge_fail_silent_on_error_and_bad_json(self) -> None:
         p = self._plugin()
@@ -515,5 +537,34 @@ class FollowUpPluginIntegrationTests(unittest.IsolatedAsyncioTestCase):
         await mgr.shutdown()
 
 
+class DefaultConfigHygieneTests(unittest.TestCase):
+    """仓库默认配置去个人化与兼容性声明回归测试。"""
+
+    def test_defaults_have_no_local_provider_or_personal_hardcodes(self) -> None:
+        schema = json.loads(
+            (ROOT / "_conf_schema.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(schema["followup_judge_provider_id"]["default"], "")
+        self.assertEqual(
+            schema["followup_judge_provider_id"].get("_special"), "select_provider"
+        )
+        self.assertEqual(fu.DEFAULT_PROVIDER_ID, "")
+        for key in ("bot_names", "other_bot_ids", "interest_groups", "group_topic_schemes"):
+            self.assertEqual(schema[key]["default"], [], key)
+
+        forbidden = ("starryapi", "xiaoyiapi", "bailian_", "moark_", "tokenrhythm.studio", "星澜", "澜澜", "910170207", "751966140")
+        for key, item in schema.items():
+            default = item.get("default") if isinstance(item, dict) else None
+            text = json.dumps(default, ensure_ascii=False)
+            for bad in forbidden:
+                self.assertNotIn(bad, text, f"{key} default contains local value {bad}")
+
+    def test_metadata_declares_430_plus_only(self) -> None:
+        meta = (ROOT / "metadata.yaml").read_text(encoding="utf-8")
+        self.assertIn('astrbot_version: ">=4.30,<5"', meta)
+        self.assertNotIn('astrbot_version: ">=4.29', meta)
+
+
 if __name__ == "__main__":
+
     unittest.main()

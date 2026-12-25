@@ -31,7 +31,7 @@ from typing import Any, Awaitable, Callable, Iterable
 FOLLOWUP_WAKEUP_EXTRA = "attention_followup_wakeup"
 FOLLOWUP_SOURCE_ID = "attention_gate_followup"
 DEFAULT_BACKOFF = (30.0, 60.0, 90.0)
-DEFAULT_PROVIDER_ID = "starryapi_glm/glm-5.3-flash"
+DEFAULT_PROVIDER_ID = ""  # 默认空：跟随当前会话主聊模型，不绑定特定部署的 provider
 
 _FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.IGNORECASE | re.DOTALL)
 
