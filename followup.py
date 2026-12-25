@@ -223,6 +223,16 @@ class FollowUpManager:
         self._now = now_func or time.time
         self._sessions: dict[str, dict[str, Any]] = {}
         self._gen_counter = 0
+        self.stats: dict[str, int] = {
+            "windows_opened": 0,
+            "windows_closed": 0,
+            "judge_yes": 0,
+            "judge_no": 0,
+            "judge_error": 0,
+            "judge_skipped_empty": 0,
+            "followup_sent": 0,
+            "cancel_direct_bot": 0,
+        }
 
     # ---------------- 配置读取 ----------------
 
@@ -267,6 +277,36 @@ class FollowUpManager:
     def session(self, group_id: str) -> dict[str, Any] | None:
         return self._sessions.get(str(group_id))
 
+    def snapshot(self) -> dict[str, Any]:
+        """只读快照（供 WebUI 展示实时窗口与运行计数），不含任务对象。"""
+
+        now = self._now()
+        sessions: list[dict[str, Any]] = []
+        for group_id, s in self._sessions.items():
+            if not s.get("active"):
+                continue
+            seg_s = _as_float(s.get("segment_seconds"), 0.0)
+            seg_start = _as_float(s.get("segment_started_at"), 0.0)
+            elapsed = max(0.0, now - seg_start) if seg_start else 0.0
+            next_in = max(0.0, seg_s - elapsed) if seg_s > 0 and not s.get("pending") else None
+            chain_started = _as_float(s.get("chain_started_at"), now)
+            sessions.append(
+                {
+                    "group_id": group_id,
+                    "chain_depth": int(s.get("chain_depth", 0)),
+                    "chain_started_at": chain_started,
+                    "chain_age_s": max(0, round(now - chain_started)),
+                    "segment_index": int(s.get("segment_index", 0)),
+                    "segment_total": len(self.backoffs()),
+                    "segment_seconds": seg_s or None,
+                    "elapsed_in_segment_s": round(elapsed, 1),
+                    "next_judge_in_s": round(next_in, 1) if next_in is not None else None,
+                    "buffer_count": len(s.get("buffer") or []),
+                    "pending_reply": bool(s.get("pending")),
+                }
+            )
+        return {"stats": dict(self.stats), "sessions": sessions}
+
     # ---------------- 外部事件入口 ----------------
 
     @staticmethod
@@ -296,6 +336,7 @@ class FollowUpManager:
         s = self._sessions.get(group_id)
         if is_direct:
             if s is not None and s.get("active"):
+                self.stats["cancel_direct_bot"] += 1
                 self.cancel(group_id, reason="direct_bot")
             return
         if excluded or not s or not s.get("active"):
@@ -400,6 +441,7 @@ class FollowUpManager:
             loop = None
         if loop is not None:
             s["task"] = loop.create_task(self._run_session(group_id, gen))
+        self.stats["windows_opened"] += 1
         self._emit(group_id, {"event": "open_window", "bot_text": bot_text[:120], "gen": gen})
 
     def cancel(self, group_id: str, reason: str = "") -> bool:
@@ -419,6 +461,7 @@ class FollowUpManager:
         task = s.get("task")
         if task is not None and task is not asyncio.current_task() and not task.done():
             task.cancel()
+        self.stats["windows_closed"] += 1
         self._emit(group_id, {"event": "close_window", "reason": reason or "cancel"})
         return True
 
@@ -497,6 +540,7 @@ class FollowUpManager:
                     return
 
                 followup_succeeded = False
+                seg_index = 0
                 for wait_s in self.backoffs():
                     if not self._is_current(group_id, gen) or not self.enabled():
                         self._close_if_current(group_id, gen)
@@ -504,6 +548,10 @@ class FollowUpManager:
                     if self._is_quiet(group_id):
                         self._close_if_current(group_id, gen)
                         return
+                    s["segment_index"] = seg_index
+                    s["segment_seconds"] = wait_s
+                    s["segment_started_at"] = self._now()
+                    seg_index += 1
                     await self._sleep(wait_s)
                     if not self._is_current(group_id, gen) or not self.enabled():
                         self._close_if_current(group_id, gen)
@@ -512,10 +560,14 @@ class FollowUpManager:
                     s = self._sessions.get(group_id)
                     if s is None or not s.get("active"):
                         return
+                    s["segment_index"] = seg_index
+                    s["segment_seconds"] = wait_s
+                    s["segment_started_at"] = self._now()
                     batch = list(s.get("buffer") or [])
                     s["buffer"] = []
                     if not batch:
                         # 空窗口不调模型，直接滑到下一档退避
+                        self.stats["judge_skipped_empty"] += 1
                         self._emit(group_id, {"event": "empty_segment", "wait_s": wait_s, "gen": gen})
                         continue
 
@@ -536,7 +588,12 @@ class FollowUpManager:
                         },
                     )
                     if not decision.get("should_reply"):
+                        if str(decision.get("reason") or "").startswith("judge_error:"):
+                            self.stats["judge_error"] += 1
+                        else:
+                            self.stats["judge_no"] += 1
                         continue
+                    self.stats["judge_yes"] += 1
 
                     next_depth = int(s.get("chain_depth", 0)) + 1
                     if next_depth > self.max_rounds() or (
@@ -614,6 +671,7 @@ class FollowUpManager:
                         s["chain_depth"] = next_depth
                         s["bot_text"] = str(s.get("last_fu_text") or bot_text)
                         s["last_fu_text"] = ""
+                        self.stats["followup_sent"] += 1
                         self._emit(
                             group_id,
                             {"event": "followup_sent", "depth": next_depth, "gen": gen},

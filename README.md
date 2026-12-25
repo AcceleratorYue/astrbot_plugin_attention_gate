@@ -27,7 +27,7 @@ AstrBot 的消息发送门控插件（v0.12.4）。它把“要不要主动接�
 
 ## 兼容性：AstrBot 版本与插件版本
 
-> **当前版本（v0.12.5）基于 AstrBot 4.30 及以上设计，元数据声明 `>=4.30,<5`，不兼容 AstrBot 4.29 及以下。**
+> **当前版本（v0.13.0）基于 AstrBot 4.30 及以上设计，元数据声明 `>=4.30,<5`，不兼容 AstrBot 4.29 及以下。**
 > - **AstrBot 4.29 及以下**：请使用 **v0.10.1**（元数据 `>=4.29,<4.30`）。
 > - **AstrBot 4.30.0 – 4.30.3**：可使用 `>=4.30` 的 0.10.2 / 0.11.x / 0.12.x。基础门控与判定可用；v0.12.x 的官方插件间服务（`context.service`，4.30.4 引入）自动降级跳过，续聊退避窗口若遇宿主不支持原生唤醒则 fail-silent 不触发回复。
 > - **AstrBot 4.30.4 – 4.30.5+**：支持官方插件间服务（`>=4.30.4`）；**推荐 `>=4.30.5`**（支持 WebUI 判断模型等 `_special` Provider 选择器，完整支持续聊退避窗口原生管线，本版在 4.30.5 实测）。
@@ -46,7 +46,7 @@ AstrBot 4.30 重写了原生 follow-up 的实现：
 | ≤ 4.29 | **v0.10.1**（`>=4.29,<4.30`） | 拦截旧式 capture，交回发送门控合并；**不支持** 0.10.2+ 与当前 0.12.x |
 | 4.30.0 – 4.30.3 | v0.10.2 及以上（`>=4.30,<5`） | 门控窗口内拦截合并，生成期间交给 steering；v0.12.x 插件间服务降级跳过 |
 | 4.30.4 | v0.12.x | 含官方插件间服务；`_special` 判断模型选择器在部分子版本不可用时可手填 ID |
-| **≥ 4.30.5（推荐）** | **v0.12.x（当前 v0.12.5）** | 完整支持插件间服务、Provider 选择器、续聊退避窗口原生 pipeline |
+| **≥ 4.30.5（推荐）** | **v0.12.x / v0.13.x（当前 v0.13.0）** | 完整支持插件间服务、Provider 选择器、续聊退避窗口原生 pipeline |
 
 ---
 
@@ -813,42 +813,37 @@ send       发送完成
 
 ### WebUI 页面
 
-页面：
+页面文件：`views/attention-gate/index.html`（标题「关注门控 · 运行面板」，在 AstrBot 插件管理 → 关注门控 中打开）。页面通过 AstrBot 官方 bridge SDK（`apiGet` / `apiPost`）与后端通信，所有渲染走 DOM `textContent`（不拼接 `innerHTML`，防聊天正文脚本注入），不依赖外部 CDN。
 
-```text
-views/attention-gate/index.html
-```
+当前 WebUI 已升级到 v0.13 链路逻辑：
 
-在 AstrBot 的插件页面中打开「关注门控 · 可观测性」（页面提示从「插件管理 → 关注门控」进入，具体入口以 AstrBot 版本为准）。页面通过 AstrBot 官方 bridge SDK 调用接口，提供：
+- **漏斗总览（来自 `decisions_*.jsonl` 与 `candidate_pool_*.jsonl`，近 1 小时 / 24 小时 / 7 天可选）**：候选池 `pool_not_chosen` 筛除、预筛 `rerank_low/prefilter_low` 拦截、本地二筛 `local_gate` 跳过（shadow 模式显示 `would_skip` 数）、Jev 实际判定数与回复率、续聊判别 `yes/no/error`、SQLite trace 记录数，并配漏斗比例条。这解决了旧版只看 trace（漏掉池内筛除与部分预判拦截）的问题；
+- **续聊退避窗口面板**：实时显示当前活跃窗口（群号、第几档退避、已收集消息条数、距下次判别秒数或等待回复状态、当前链深度与时长）与本次加载以来的运行统计（开窗/判 YES/判 NO/失败/空段跳过/实际续聊发出/@ 让位关闭）；可直接修改并保存 `followup_enabled`、`followup_after_main_reply`、`followup_respect_quiet_hours`、退避梯度、最大轮数、最长总时长、判别超时与判别聊天模型（下拉框为真实聊天模型 Provider，留空跟随主聊）；
+- **本地二筛与候选池面板**：显示当前模式、阈值、模型文件是否就绪、训练元信息；可直接切换 `off` / `shadow` / `enforce` 与关键参数保存；
+- **判断模型面板**：配置 `decision_backend`（`auto`/`astrbot`/`legacy`）与 `decision_provider_id`；显示题数与兜底接口地址。「测试连接」按钮明确标注「1 次调用，可能计费」并弹出确认框，未确认绝不发起模型调用；
+- **最近 Trace 列表与详情**：支持动作筛选、原因关键字（如 `local_gate` / `veto` / `score`）筛选、条数选择，点击展开时间线详情（新记录的详情 `extra` 中包含 `local_gate` 与 `pool` 字段）；
+- **导出 JSON**：脱敏导出（最多 500 条，不含正文原文）。
 
-```text
-概览：运行模式、版本与 trace 状态、判定数、回复/静默、近 1 小时 trace 数、运行统计（lane 数等）
-判断模型：选择判断后端与 AstrBot 判断模型 Provider、保存配置、测试连接
-统计：近 1 小时 / 24 小时 / 7 天
-最近判定：按动作筛选、选择数量、点击查看 trace 时间线
-导出：脱敏 JSON（最多 500 条，不含正文原文）
-```
-
-trace 与导出只读：不写 trace、不触发发送；判断模型面板只写入 `decision_backend` / `decision_provider_id` 两个插件配置项，保存后立即生效，不需要重载插件。没有独立 Web 服务，也不使用外部 CDN；样式与脚本内联，唯一外部脚本是 AstrBot 自己的 bridge SDK。
+页面可勾选「10 秒自动刷新」（默认关闭）；自动刷新时不会覆盖你正在编辑但尚未保存的参数输入框。除用户主动点击「测试连接」并确认外，WebUI 只做只读查询和白名单参数保存。
 
 ### Web API 路由
 
 页面内使用相对路径；后端注册在插件名前缀下：
 
-| 路由 | 方法 | 参数 |
+| 路由 | 方法 | 参数 / 说明 |
 |---|---|---|
-| `/{插件名}/webui/status` | GET | 无 |
-| `/{插件名}/webui/stats` | GET | `window=1h\|24h\|7d`（默认 24h） |
-| `/{插件名}/webui/traces` | GET | `limit`（默认 50，上限 200）、`group`、`action`、`since` |
+| `/{插件名}/webui/status` | GET | 无（保留兼容） |
+| `/{插件名}/webui/stats` | GET | `window=1h\|24h\|7d`（默认 24h，SQLite trace 口径） |
+| `/{插件名}/webui/overview` | GET | `window=1h\|24h\|7d`：完整漏斗、候选池统计、本地二筛状态、续聊实时快照、聊天模型列表 |
+| `/{插件名}/webui/settings` | POST | 仅接受白名单字段（续聊/本地二筛/候选池参数），校验后写入配置并落盘；含未知键或非法值整批拒绝 |
+| `/{插件名}/webui/traces` | GET | `limit`（默认 50，上限 200）、`group`、`action`、`since`、`keyword`（原因/动作关键字） |
 | `/{插件名}/webui/trace` | GET | `trace_id` |
-| `/{插件名}/webui/export` | GET | `days`（默认 3，上限 30） |
-| `/{插件名}/webui/decision` | GET | 判断模型状态：后端、Provider 列表、默认项、Jev 服务信息 |
+| `/{插件名}/webui/export` | GET | `days`（默认 3，上限 30），脱敏 |
+| `/{插件名}/webui/decision` | GET | 判断模型状态：后端、Provider 列表、默认项、legacy 接口信息 |
 | `/{插件名}/webui/decision` | POST | JSON `{backend, provider_id}`，保存判断模型配置 |
-| `/{插件名}/webui/decision-test` | POST | 走一次真实判定调用，返回耗时、概率与使用的后端 |
+| `/{插件名}/webui/decision-test` | POST | **真实调用 1 次判断模型（可能计费）**，前端带确认弹窗 |
 
-接口均为 GET，返回 JSON；异常统一收敛为 `{"ok": false, "error": ...}`。WebUI 暂不含写操作、SSE/实时推送；导出只提供脱敏 JSON，不含其它格式。
-
----
+路由异常统一收敛为 `{"ok": false, "error": ...}` JSON 返回。除 `decision`（POST）、`decision-test`（POST，有计费提示）和 `settings`（POST，白名单保存）外其余接口只读；不支持 SSE 推送，使用页面手动/10 秒定时刷新。
 
 ## 九、日志与诊断
 

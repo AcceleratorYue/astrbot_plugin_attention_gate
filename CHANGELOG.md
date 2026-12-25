@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.13.0 (2026-12-25)
+WebUI 面板升级到当前完整判定链路（候选池 → 预筛 → 本地二筛 → 判断模型 + 续聊退避窗口），告别只看旧 trace 的面板逻辑。
+
+### 背景
+原 WebUI（v0.10/v0.11）只展示 SQLite trace 的 reply/silence 与判断模型/导出面板：候选池 `pool_not_chosen`、多数预筛拦截不在 trace 里导致总览失真，也没有本地二筛、候选池和续聊退避窗口的实时状态与配置入口。
+
+### 新增与改动
+- **后端**（`observability/web_api.py`）：新增 `webui/overview`（GET）与 `webui/settings`（POST）两个路由（共 9 个路由）；`overview` 汇总 `decisions_*.jsonl` 真实漏斗（池筛除 / 预筛拦截 / local_gate enforce 跳过与 would_skip / Jev 判定与回复率 / 续聊 yes-no-error）、`candidate_pool_*.jsonl` 窗口与多候选/覆盖统计、本地二筛模型文件状态与训练元信息、续聊窗口实时会话与运行计数、聊天模型 Provider 列表与题数；`traces` 新增 `keyword` 原因关键字过滤；`decision-test` 响应附带费用提示字段；
+- **白名单安全写入**：`settings` 只接受续聊、本地二筛、候选池的白名单参数；遇到任何未知字段、越界数值或无效聊天模型 Provider ID 整批拒绝、不写部分配置；保存调用 `save_config_async` / `save_config` 落盘；
+- **续聊状态快照**：`FollowUpManager` 新增只读 `snapshot()` 与运行计数（开窗/判 YES/NO/失败/空段跳过/实际续聊发出/@ 让位关闭）及当前段起止时间，不改变任何调度逻辑；
+- **Trace 详情增强**：`_record_decision_trace` 的 `extra` 新增 `local_gate` 字段，详情时间线可直接看到本地二筛打分；
+- **前端重写**（`views/attention-gate/index.html`）：改为「漏斗卡片与比例条 + 续聊退避窗口（实时活跃会话倒计时/状态 + 参数编辑）+ 本地二筛 / 候选池双面板 + 判断模型面板 + 最近 Trace（支持关键字筛选）+ 详情与导出」；保留 AstrBot bridge SDK 与深浅色主题，全部用 `textContent` 渲染防 XSS，不引入外部 CDN；10 秒自动刷新可选且不会覆盖正在编辑的未保存输入；**「测试连接」标注「1 次调用，可能计费」并加确认弹窗，取消时绝不发起调用**；
+- **测试**：新增后端 `test_web_api_overview.py` 与前端 `test_webui_page.py`（DOM ID 一致性、Node 语法检查、Node 模拟 DOM 下用真实结构的假数据完整跑一遍初始化与渲染，无网络无模型调用）。
+
+### 兼容与隐私
+- 兼容 AstrBot `>=4.30,<5`（页面依赖 AstrBot bridge SDK 与 `register_web_api`）；默认配置不含本机模型或人格硬编码；全程离线测试，未消耗任何模型 API 额度。
+
 ## 0.12.5 (2026-12-25)
 默认配置去个人化（不写死任何本地部署的 Provider ID），并明确 AstrBot 4.30+ 各子版本的兼容性声明。
 

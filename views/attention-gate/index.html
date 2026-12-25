@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>关注门控 · 可观测性</title>
+  <title>关注门控 · 运行面板</title>
   <style>
     :root {
       color-scheme: light dark;
@@ -60,7 +60,7 @@
       font: 14px/1.6 system-ui, "Microsoft YaHei", "PingFang SC", sans-serif;
       -webkit-font-smoothing: antialiased;
     }
-    main { max-width: 1080px; margin: 0 auto; padding: 24px 18px 56px; }
+    main { max-width: 1180px; margin: 0 auto; padding: 24px 18px 56px; }
     header.page-head {
       display: flex;
       flex-wrap: wrap;
@@ -69,17 +69,12 @@
       justify-content: space-between;
       margin-bottom: 16px;
     }
-    h1 { font-size: 21px; margin: 0 0 4px; }
-    .sub { color: var(--muted); font-size: 13px; margin: 0; }
-    .toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
-    .field {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      font-size: 12px;
-      color: var(--muted);
-    }
-    select {
+    h1 { font-size: 21px; margin: 0 0 4px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .sub { color: var(--muted); font-size: 13px; margin: 0; max-width: 760px; }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 8px; }
+    .toolbar:last-child { margin-bottom: 0; }
+    .field { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+    select, input[type="text"], input[type="number"] {
       font: inherit;
       font-size: 13px;
       padding: 6px 9px;
@@ -88,6 +83,8 @@
       background: var(--panel);
       color: var(--text);
     }
+    input[type="number"] { width: 96px; }
+    input[type="checkbox"] { accent-color: var(--accent); width: 15px; height: 15px; }
     button {
       font: inherit;
       font-size: 13px;
@@ -101,8 +98,8 @@
     button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
     button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
     button.primary:hover:not(:disabled) { color: #fff; opacity: 0.9; }
-    button:disabled, select:disabled { opacity: 0.5; cursor: not-allowed; }
-    button:focus-visible, select:focus-visible, tr:focus-visible {
+    button:disabled, select:disabled, input:disabled { opacity: 0.55; cursor: not-allowed; }
+    button:focus-visible, select:focus-visible, input:focus-visible, tr:focus-visible {
       outline: 2px solid var(--accent);
       outline-offset: 2px;
     }
@@ -118,7 +115,7 @@
     .banner.error { color: var(--danger); border-color: var(--danger); background: transparent; }
     .cards {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
       gap: 12px;
       margin-bottom: 8px;
     }
@@ -131,16 +128,9 @@
       min-width: 0;
     }
     .card-label { display: block; font-size: 12px; color: var(--muted); }
-    .card-value {
-      display: block;
-      font-size: 22px;
-      font-weight: 600;
-      line-height: 1.3;
-      margin-top: 4px;
-      word-break: break-word;
-    }
+    .card-value { display: block; font-size: 22px; font-weight: 600; line-height: 1.3; margin-top: 4px; word-break: break-word; }
     .card-hint { display: block; font-size: 12px; color: var(--muted); margin-top: 2px; }
-    .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 10px; }
     .status { min-height: 18px; font-size: 12px; color: var(--muted); margin: 8px 0 0; }
     .status.error { color: var(--danger); }
     .panel {
@@ -152,28 +142,13 @@
       box-shadow: var(--shadow);
       min-width: 0;
     }
-    .panel-head {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 10px;
-      align-items: center;
-      justify-content: space-between;
-      margin-bottom: 10px;
-    }
+    .panel-head { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; margin-bottom: 10px; }
     .panel h2 { font-size: 15px; margin: 0; }
-    .table-wrap { overflow-x: auto; }
-    table { width: 100%; border-collapse: collapse; font-size: 13px; min-width: 560px; }
-    th, td {
-      text-align: left;
-      padding: 9px 8px;
-      border-bottom: 1px solid var(--line);
-      vertical-align: top;
-    }
-    th { color: var(--muted); font-weight: 500; font-size: 12px; white-space: nowrap; }
-    tbody tr { cursor: pointer; }
-    tbody tr:hover, tbody tr:focus-visible { background: var(--panel-alt); }
-    td.reason-cell { max-width: 280px; }
-    .reason-text { display: inline-block; word-break: break-word; }
+    .panel h3 { font-size: 13px; margin: 12px 0 4px; color: var(--muted); font-weight: 600; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); gap: 16px; }
+    .form-row { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; margin: 8px 0; }
+    .form-row label.check { font-size: 13px; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+    .muted { color: var(--muted); font-size: 12px; }
     .pill {
       display: inline-block;
       padding: 1px 9px;
@@ -183,57 +158,64 @@
       font-size: 12px;
       white-space: nowrap;
     }
+    .pill.badge { color: var(--accent); border-color: var(--accent); background: var(--accent-weak); }
+    .pill.on { color: var(--ok); border-color: var(--ok); background: transparent; }
+    .pill.warn { color: var(--warn); border-color: var(--warn); background: transparent; }
+    .pill.off { color: var(--muted); }
+    .pill.danger { color: var(--danger); border-color: var(--danger); background: transparent; }
     .pill.action-reply { color: var(--ok); border-color: var(--ok); background: transparent; }
     .pill.action-silence { color: var(--muted); }
     .pill.action-wait { color: var(--warn); border-color: var(--warn); background: transparent; }
     .pill.action-drop { color: var(--danger); border-color: var(--danger); background: transparent; }
     .pill.stage { color: var(--accent); border-color: var(--accent); background: transparent; }
-    .empty { color: var(--muted); padding: 18px 4px; text-align: center; }
-    .meta-grid {
-      display: grid;
-      grid-template-columns: max-content minmax(0, 1fr);
-      gap: 6px 16px;
+    .funnel-bars { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+    .fbar { display: grid; grid-template-columns: 150px minmax(80px, 1fr) 130px; gap: 10px; align-items: center; font-size: 12px; }
+    .fbar-label { color: var(--muted); }
+    .fbar-track { background: var(--panel-alt); border-radius: 99px; height: 10px; overflow: hidden; border: 1px solid var(--line); }
+    .fbar-fill { height: 100%; background: var(--accent); border-radius: 99px; min-width: 2px; transition: width .3s; }
+    .fbar-fill.pool { background: #8a94b8; }
+    .fbar-fill.pre { background: #6f9ee8; }
+    .fbar-fill.lg { background: #b07be8; }
+    .fbar-fill.jev { background: var(--accent); }
+    .fbar-fill.act { background: var(--ok); }
+    .fbar-val { text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .session-list { display: flex; flex-direction: column; gap: 8px; margin: 6px 0 12px; }
+    .session-item {
+      display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center;
+      padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel-alt);
       font-size: 13px;
-      margin: 0;
     }
+    .session-item .g { font-weight: 600; color: var(--text); }
+    .session-item .kv { color: var(--muted); font-size: 12px; }
+    .session-item .kv strong { color: var(--text); font-weight: 600; }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; min-width: 560px; }
+    th, td { text-align: left; padding: 9px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+    th { color: var(--muted); font-weight: 500; font-size: 12px; white-space: nowrap; }
+    tbody tr { cursor: pointer; }
+    tbody tr:hover, tbody tr:focus-visible { background: var(--panel-alt); }
+    td.reason-cell { max-width: 300px; }
+    .reason-text { display: inline-block; word-break: break-word; }
+    .empty { color: var(--muted); padding: 14px 4px; text-align: center; font-size: 13px; }
+    .meta-grid { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; font-size: 13px; margin: 0; }
     .meta-grid dt { color: var(--muted); }
     .meta-grid dd { margin: 0; word-break: break-all; }
-    .timeline {
-      list-style: none;
-      margin: 16px 0 0;
-      padding: 0 0 0 14px;
-      border-left: 2px solid var(--line);
-      display: flex;
-      flex-direction: column;
-      gap: 14px;
-    }
+    .timeline { list-style: none; margin: 16px 0 0; padding: 0 0 0 14px; border-left: 2px solid var(--line); display: flex; flex-direction: column; gap: 14px; }
     .ev-head { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 6px; }
     .ev-time { color: var(--muted); font-size: 12px; }
     .timeline pre {
-      margin: 0;
-      padding: 10px 12px;
-      background: var(--panel-alt);
-      border: 1px solid var(--line);
-      border-radius: 10px;
-      font: 12px/1.55 ui-monospace, Consolas, monospace;
-      white-space: pre-wrap;
-      word-break: break-word;
-      max-height: 280px;
-      overflow: auto;
+      margin: 0; padding: 10px 12px; background: var(--panel-alt); border: 1px solid var(--line);
+      border-radius: 10px; font: 12px/1.55 ui-monospace, Consolas, monospace; white-space: pre-wrap;
+      word-break: break-word; max-height: 280px; overflow: auto;
     }
-    .muted { color: var(--muted); }
     footer.page-foot { color: var(--muted); font-size: 12px; margin-top: 20px; }
-    footer.page-foot code {
-      font-family: ui-monospace, Consolas, monospace;
-      background: var(--panel-alt);
-      padding: 0 4px;
-      border-radius: 4px;
-    }
+    footer.page-foot code { font-family: ui-monospace, Consolas, monospace; background: var(--panel-alt); padding: 0 4px; border-radius: 4px; }
     @media (max-width: 640px) {
       main { padding: 16px 12px 44px; }
       h1 { font-size: 18px; }
       .card-value { font-size: 18px; }
       .panel { padding: 12px; }
+      .fbar { grid-template-columns: 100px minmax(50px, 1fr) 90px; }
       .meta-grid { grid-template-columns: minmax(0, 1fr); gap: 0; }
       .meta-grid dt { margin-top: 6px; }
       td.reason-cell { max-width: 180px; }
@@ -244,8 +226,8 @@
 <main>
   <header class="page-head">
     <div>
-      <h1>关注门控 · 可观测性</h1>
-      <p class="sub">查看运行模式、最近判定与 trace 时间线；判断模型可直接在下方调整；导出数据已脱敏。</p>
+      <h1>关注门控 · 运行面板 <span id="ver-pill" class="pill badge">-</span> <span id="mode-pill" class="pill">-</span></h1>
+      <p class="sub">面向 v0.13 的完整链路面板：候选池 → 预筛 → 本地二筛 → 判断模型判定，以及主动回复后的续聊退避窗口。下方总览来自本地 JSONL 台账（含池内筛除，比 SQLite trace 口径更全）。</p>
     </div>
     <div class="toolbar">
       <label class="field">统计窗口
@@ -255,69 +237,184 @@
           <option value="7d">近 7 天</option>
         </select>
       </label>
+      <label class="field"><input id="auto-refresh" type="checkbox" /> 10 秒自动刷新</label>
       <button id="refresh" class="primary" type="button">刷新</button>
     </div>
   </header>
 
   <div id="banner" class="banner" hidden></div>
 
-  <section class="cards" aria-label="概览">
+  <section class="cards" aria-label="核心指标">
     <div class="card">
-      <span class="card-label">运行模式</span>
-      <strong class="card-value" id="card-mode">-</strong>
-      <span class="card-hint" id="card-mode-hint">加载中…</span>
+      <span class="card-label">候选池筛除（pool_not_chosen）</span>
+      <strong class="card-value" id="c-pool">-</strong>
+      <span class="card-hint" id="c-pool-hint">加载中…</span>
     </div>
     <div class="card">
-      <span class="card-label" id="card-total-label">今日判定数</span>
-      <strong class="card-value" id="card-total">-</strong>
-      <span class="card-hint" id="card-total-hint">加载中…</span>
+      <span class="card-label">预筛拦截（embedding / rerank）</span>
+      <strong class="card-value" id="c-pre">-</strong>
+      <span class="card-hint" id="c-pre-hint">加载中…</span>
     </div>
     <div class="card">
-      <span class="card-label">回复 / 静默</span>
-      <strong class="card-value" id="card-actions">-</strong>
-      <span class="card-hint" id="card-actions-hint">加载中…</span>
+      <span class="card-label">本地二筛（local_gate）</span>
+      <strong class="card-value" id="c-lg">-</strong>
+      <span class="card-hint" id="c-lg-hint">加载中…</span>
     </div>
     <div class="card">
-      <span class="card-label">trace 数 · 近 1 小时</span>
-      <strong class="card-value" id="card-recent">-</strong>
-      <span class="card-hint" id="card-recent-hint">加载中…</span>
+      <span class="card-label">Jev 实际判定 / 回复</span>
+      <strong class="card-value" id="c-jev">-</strong>
+      <span class="card-hint" id="c-jev-hint">加载中…</span>
     </div>
-    <div class="card" id="card-runtime" hidden>
-      <span class="card-label">运行统计</span>
-      <div class="chips" id="runtime-chips"></div>
+    <div class="card">
+      <span class="card-label">续聊判别（yes / no）</span>
+      <strong class="card-value" id="c-fu">-</strong>
+      <span class="card-hint" id="c-fu-hint">加载中…</span>
+    </div>
+    <div class="card">
+      <span class="card-label">SQLite trace 记录</span>
+      <strong class="card-value" id="c-trace">-</strong>
+      <span class="card-hint" id="c-trace-hint">加载中…</span>
     </div>
   </section>
   <p id="overview-status" class="status" role="status" aria-live="polite"></p>
 
-  <section class="panel" aria-label="判断模型">
+  <section class="panel" aria-label="判定漏斗">
     <div class="panel-head">
-      <h2>判断模型</h2>
+      <h2>当前链路漏斗 <span class="muted" id="funnel-window-label"></span></h2>
+      <span class="muted">柱长按「池筛除 + 预筛拦截 + 本地二筛跳过 + Jev 判定」中的最大值为基准</span>
+    </div>
+    <div class="funnel-bars" id="funnel-bars"></div>
+  </section>
+
+  <section class="panel" aria-label="续聊退避窗口">
+    <div class="panel-head">
+      <h2>续聊退避窗口 <span id="fu-state-pill" class="pill">-</span></h2>
       <div class="toolbar">
-        <button id="decision-test" type="button">测试连接</button>
-        <button id="decision-save" class="primary" type="button">保存</button>
+        <button id="fu-save" class="primary" type="button">保存续聊设置</button>
       </div>
     </div>
-    <div class="toolbar" style="margin-bottom:8px">
+    <div class="chips" id="fu-stats-chips"></div>
+    <h3>正在运行的续聊窗口</h3>
+    <div id="fu-sessions" class="session-list"></div>
+    <div id="fu-sessions-empty" class="empty" hidden>当前没有正在运行的续聊窗口（机器人实际发出回复后会自动开启；静默时段或手动让位时不开启）。</div>
+    <h3>参数设置</h3>
+    <div class="form-row">
+      <label class="check"><input id="fu-enabled" type="checkbox" /> 启用续聊窗口（followup_enabled）</label>
+      <label class="check"><input id="fu-after-main" type="checkbox" /> 主线回复后也开启（覆盖全聊天环境）</label>
+      <label class="check"><input id="fu-quiet" type="checkbox" /> 遵守静默时段（quiet_hours）</label>
+    </div>
+    <div class="form-row">
+      <label class="field">退避梯度（秒，逗号分隔）
+        <input id="fu-backoffs" type="text" size="16" placeholder="30, 60, 90" />
+      </label>
+      <label class="field">最大连续轮数
+        <input id="fu-max-rounds" type="number" min="1" max="20" />
+      </label>
+      <label class="field">最长总时长（秒）
+        <input id="fu-max-chain-sec" type="number" min="60" max="86400" />
+      </label>
+      <label class="field">判别超时（秒）
+        <input id="fu-judge-timeout" type="number" min="1" max="120" step="0.5" />
+      </label>
+    </div>
+    <div class="form-row">
+      <label class="field">判别聊天模型
+        <select id="fu-provider" style="min-width: 240px"><option value="">跟随当前会话主聊模型</option></select>
+      </label>
+    </div>
+    <p id="fu-status" class="status" role="status" aria-live="polite"></p>
+  </section>
+
+  <div class="grid-2">
+    <section class="panel" aria-label="本地二筛" style="margin-top:16px">
+      <div class="panel-head">
+        <h2>本地二筛（local_gate）</h2>
+        <button id="lg-save" class="primary" type="button">保存本地二筛</button>
+      </div>
+      <div class="chips" id="lg-status-chips"></div>
+      <p class="muted" id="lg-meta-text"></p>
+      <div class="form-row">
+        <label class="field">模式
+          <select id="lg-mode">
+            <option value="off">off（关闭）</option>
+            <option value="shadow">shadow（只打分）</option>
+            <option value="enforce">enforce（低分跳过 Jev）</option>
+          </select>
+        </label>
+        <label class="field">跳过阈值
+          <input id="lg-threshold" type="number" min="0.001" max="0.95" step="0.005" />
+        </label>
+      </div>
+      <div class="form-row">
+        <label class="field">模型路径
+          <input id="lg-path" type="text" size="30" />
+        </label>
+      </div>
+      <p class="muted">窗口激活的续聊由退避窗口接管，不经过本地二筛；本地二筛只作用于旧主动插话判定链。</p>
+      <p id="lg-status" class="status" role="status" aria-live="polite"></p>
+    </section>
+
+    <section class="panel" aria-label="候选池" style="margin-top:16px">
+      <div class="panel-head">
+        <h2>候选池（突发消息排序）</h2>
+        <button id="pool-save" class="primary" type="button">保存候选池</button>
+      </div>
+      <div class="chips" id="pool-status-chips"></div>
+      <p class="muted" id="pool-groups-text"></p>
+      <div class="form-row">
+        <label class="field">模式
+          <select id="pool-mode">
+            <option value="off">off（关闭）</option>
+            <option value="shadow">shadow（只记录）</option>
+            <option value="enforce">enforce（池内选优）</option>
+          </select>
+        </label>
+        <label class="field">窗口（秒）
+          <input id="pool-win" type="number" min="2" max="120" step="0.5" />
+        </label>
+      </div>
+      <div class="form-row">
+        <label class="field">同发送者合并（秒）
+          <input id="pool-merge" type="number" min="0" max="120" step="0.5" />
+        </label>
+        <label class="field">覆盖最小分差
+          <input id="pool-margin" type="number" min="0" max="20" step="0.1" />
+        </label>
+      </div>
+      <p class="muted">续聊窗口运行期间候选池同步暂停接管（消息仍写入普通缓冲与续聊缓存）。</p>
+      <p id="pool-status" class="status" role="status" aria-live="polite"></p>
+    </section>
+  </div>
+
+  <section class="panel" aria-label="判断模型">
+    <div class="panel-head">
+      <h2>主动判定模型（Jev / Decision Provider）</h2>
+      <div class="toolbar">
+        <button id="decision-test" type="button" title="点击后会向当前判断模型发起 1 次真实调用">测试连接（1 次调用，可能计费）</button>
+        <button id="decision-save" class="primary" type="button">保存判断模型</button>
+      </div>
+    </div>
+    <div class="toolbar">
       <label class="field">判断后端
         <select id="decision-backend">
-          <option value="auto">auto（优先 AstrBot，失败回退 Jev）</option>
-          <option value="astrbot">astrbot（只用 AstrBot 判断模型）</option>
-          <option value="legacy">legacy（只用 Jev 服务）</option>
+          <option value="auto">auto（优先 AstrBot Provider，失败回退 legacy 接口）</option>
+          <option value="astrbot">astrbot（只用 AstrBot 判断模型 Provider）</option>
+          <option value="legacy">legacy（只用下方兜底 Jev 兼容接口）</option>
         </select>
       </label>
       <label class="field">AstrBot 判断模型
-        <select id="decision-provider" style="min-width: 220px">
-          <option value="">（AstrBot 默认）</option>
+        <select id="decision-provider" style="min-width: 240px">
+          <option value="">（AstrBot 默认判断模型）</option>
         </select>
       </label>
     </div>
-    <p class="muted" id="decision-hint" style="margin:0 0 6px;font-size:13px">读取中…</p>
+    <p class="muted" id="decision-hint" style="margin:0 0 4px">读取中…</p>
     <p id="decision-status" class="status" role="status" aria-live="polite"></p>
   </section>
 
-  <section class="panel" aria-label="最近判定">
+  <section class="panel" aria-label="最近 trace">
     <div class="panel-head">
-      <h2>最近判定</h2>
+      <h2>最近 Trace 记录</h2>
       <div class="toolbar">
         <label class="field">动作
           <select id="action-filter">
@@ -328,6 +425,9 @@
             <option value="drop">丢弃</option>
           </select>
         </label>
+        <label class="field">原因关键字
+          <input id="reason-keyword" type="text" size="18" placeholder="如 local_gate / veto / score" />
+        </label>
         <label class="field">数量
           <select id="limit">
             <option value="20">20</option>
@@ -336,8 +436,10 @@
             <option value="200">200</option>
           </select>
         </label>
+        <button id="traces-query" type="button">查询</button>
       </div>
     </div>
+    <p class="muted">Trace 列表来自 SQLite（只含进入 trace 的判定记录）；候选池未选中、空段续聊等不写 trace 的记录请看上方漏斗统计。</p>
     <div class="table-wrap">
       <table>
         <thead>
@@ -353,7 +455,7 @@
         <tbody id="trace-rows"></tbody>
       </table>
     </div>
-    <div id="traces-empty" class="empty" hidden>暂无判定记录。</div>
+    <div id="traces-empty" class="empty" hidden>暂无记录。</div>
     <p id="traces-status" class="status" role="status" aria-live="polite"></p>
   </section>
 
@@ -382,16 +484,12 @@
         <button id="export" type="button">下载 JSON</button>
       </div>
     </div>
-    <p class="muted" style="margin:0;font-size:13px">
-      导出窗口内最多 500 条 trace。正文原文不会包含在导出文件中，只保留
-      <code>content_hash</code> 与 <code>content_len</code>。
-    </p>
+    <p class="muted" style="margin:0">导出窗口内最多 500 条 trace，正文原文不包含在文件中，只保留 <code>content_hash</code> 与 <code>content_len</code>。</p>
     <p id="export-status" class="status" role="status" aria-live="polite"></p>
   </section>
 
   <footer class="page-foot">
-    trace 数据来自插件本地 SQLite 存储，只读展示；判断模型可在页面内调整；如需更多记录请在插件配置中调整
-    <code>trace_retention_days</code>。
+    判断模型「测试连接」会真实调用 1 次模型（按服务商规则计费或消耗 token），已加点击确认。模块参数只保存白名单字段并落盘到插件配置；如需修改其它参数请使用 AstrBot 插件配置页。
   </footer>
 </main>
 
@@ -401,202 +499,106 @@
   "use strict";
 
   var api = window.AstrBotPluginPage || window.AstrBotPluginView;
-  var state = { window: "24h", traces: [] };
+  var state = { window: "24h", traces: [], overview: null, timer: null };
+  var dirty = { fu: false, lg: false, pool: false };
 
   var ACTION_LABELS = {
-    reply: "回复",
-    silence: "静默",
-    wait: "等待",
-    drop: "丢弃",
-    shadow: "影子",
-    dry_run: "试运行"
+    reply: "回复", silence: "静默", wait: "等待", drop: "丢弃", shadow: "影子", dry_run: "试运行"
   };
   var MODE_LABELS = { off: "关闭", shadow: "影子", enforce: "执行" };
   var WINDOW_LABELS = { "1h": "近 1 小时", "24h": "近 24 小时", "7d": "近 7 天" };
-  var EMPTY_TEXT = "暂无判定记录。";
-  var REQUEST_TIMEOUT_MS = 15000;
+  var REQUEST_TIMEOUT_MS = 20000;
 
-  function $(id) {
-    return document.getElementById(id);
-  }
+  function $(id) { return document.getElementById(id); }
 
   function node(tag, className, text) {
-    var element = document.createElement(tag);
-    if (className) {
-      element.className = className;
-    }
-    if (text !== undefined && text !== null) {
-      element.textContent = String(text);
-    }
-    return element;
-  }
-
-  function td(text) {
-    return node("td", null, text);
+    var el = document.createElement(tag);
+    if (className) el.className = className;
+    if (text !== undefined && text !== null) el.textContent = String(text);
+    return el;
   }
 
   function setText(id, text) {
-    var element = $(id);
-    if (element) {
-      element.textContent = String(text);
-    }
+    var el = $(id);
+    if (el) el.textContent = String(text);
   }
 
   function setStatus(id, text, isError) {
-    var element = $(id);
-    if (!element) {
-      return;
-    }
-    element.textContent = text || "";
-    element.className = "status" + (isError ? " error" : "");
+    var el = $(id);
+    if (!el) return;
+    el.textContent = text || "";
+    el.className = "status" + (isError ? " error" : "");
   }
 
   function setBanner(text, isError) {
-    var element = $("banner");
-    if (!text) {
-      element.hidden = true;
-      element.textContent = "";
-      element.className = "banner";
-      return;
-    }
-    element.hidden = false;
-    element.textContent = text;
-    element.className = "banner" + (isError ? " error" : "");
+    var el = $("banner");
+    if (!el) return;
+    if (!text) { el.hidden = true; el.textContent = ""; el.className = "banner"; return; }
+    el.hidden = false;
+    el.textContent = text;
+    el.className = "banner" + (isError ? " error" : "");
   }
 
   function errorText(error) {
-    if (error && error.message) {
-      return String(error.message);
-    }
+    if (error && error.message) return String(error.message);
     return String(error || "未知错误");
   }
 
+  function num(v, digits) {
+    var n = Number(v);
+    if (!Number.isFinite(n)) return "0";
+    return digits ? n.toFixed(digits) : String(Math.round(n * 1000) / 1000);
+  }
+
   function formatScore(value) {
-    if (value === null || value === undefined || value === "") {
-      return "-";
-    }
-    var number = Number(value);
-    if (!Number.isFinite(number)) {
-      return "-";
-    }
-    return String(Math.round(number * 1000) / 1000);
+    if (value === null || value === undefined || value === "") return "-";
+    var n = Number(value);
+    return Number.isFinite(n) ? String(Math.round(n * 1000) / 1000) : "-";
   }
 
   function formatTs(ts) {
-    var number = Number(ts);
-    if (!Number.isFinite(number) || number <= 0) {
-      return "";
-    }
-    try {
-      return new Date(number * 1000).toLocaleString("zh-CN", { hour12: false });
-    } catch (error) {
-      return "";
-    }
+    var n = Number(ts);
+    if (!Number.isFinite(n) || n <= 0) return "";
+    try { return new Date(n * 1000).toLocaleString("zh-CN", { hour12: false }); } catch (e) { return ""; }
   }
 
-  function actionLabel(value) {
-    if (!value) {
-      return "-";
-    }
-    return ACTION_LABELS[value] || String(value);
-  }
-
-  function modeLabel(value) {
-    if (!value) {
-      return "-";
-    }
-    return MODE_LABELS[value] || String(value);
-  }
-
-  function windowLabel(value) {
-    return WINDOW_LABELS[value] || String(value || "");
-  }
+  function actionLabel(v) { return v ? (ACTION_LABELS[v] || String(v)) : "-"; }
+  function modeLabel(v) { return v ? (MODE_LABELS[v] || String(v)) : "-"; }
 
   function actionClass(value) {
-    if (value && Object.prototype.hasOwnProperty.call(ACTION_LABELS, value)) {
-      return " action-" + value;
-    }
-    return "";
-  }
-
-  function fileStamp() {
-    var now = new Date();
-    function pad(number) {
-      return String(number).padStart(2, "0");
-    }
-    return (
-      String(now.getFullYear()) +
-      pad(now.getMonth() + 1) +
-      pad(now.getDate()) +
-      "-" +
-      pad(now.getHours()) +
-      pad(now.getMinutes()) +
-      pad(now.getSeconds())
-    );
+    return value && Object.prototype.hasOwnProperty.call(ACTION_LABELS, value) ? " action-" + value : "";
   }
 
   function prettyData(data) {
-    if (data === undefined || data === null) {
-      return "(无数据)";
-    }
+    if (data === undefined || data === null) return "(无数据)";
     var text;
-    if (typeof data === "string") {
-      text = data;
-    } else {
-      try {
-        text = JSON.stringify(data, null, 2);
-      } catch (error) {
-        text = String(data);
-      }
-    }
-    if (typeof text !== "string") {
-      text = String(text);
-    }
-    return text.length > 4000 ? text.slice(0, 4000) + "\n…（已截断）" : text;
+    try { text = typeof data === "string" ? data : JSON.stringify(data, null, 2); } catch (e) { text = String(data); }
+    if (typeof text !== "string") text = String(text);
+    return text.length > 5000 ? text.slice(0, 5000) + "\n…（已截断）" : text;
   }
 
   function shortValue(value) {
-    if (value === null || value === undefined) {
-      return "-";
-    }
+    if (value === null || value === undefined) return "-";
     var text;
-    if (typeof value === "object") {
-      try {
-        text = JSON.stringify(value);
-      } catch (error) {
-        text = String(value);
-      }
-    } else {
-      text = String(value);
-    }
-    return text.length > 40 ? text.slice(0, 40) + "…" : text;
+    try { text = typeof value === "object" ? JSON.stringify(value) : String(value); } catch (e) { text = String(value); }
+    return text.length > 36 ? text.slice(0, 36) + "…" : text;
   }
 
   function withTimeout(promise, timeoutMs, message) {
     return new Promise(function (resolve, reject) {
-      var timer = setTimeout(function () {
-        reject(new Error(message));
-      }, timeoutMs);
+      var timer = setTimeout(function () { reject(new Error(message)); }, timeoutMs);
       Promise.resolve(promise).then(
-        function (value) {
-          clearTimeout(timer);
-          resolve(value);
-        },
-        function (error) {
-          clearTimeout(timer);
-          reject(error);
-        }
+        function (value) { clearTimeout(timer); resolve(value); },
+        function (error) { clearTimeout(timer); reject(error); }
       );
     });
   }
 
   function getJson(endpoint, params) {
-    // bridge 的 endpoint 不允许带 "?"（会报 Plugin bridge endpoint is invalid），
-    // 查询参数必须走官方 apiGet(endpoint, params) 的第二个参数。
     return withTimeout(
       api.apiGet(endpoint, params || {}),
       REQUEST_TIMEOUT_MS,
-      "接口调用超时（" + REQUEST_TIMEOUT_MS / 1000 + " 秒），请刷新页面重试"
+      "接口调用超时，请刷新重试"
     );
   }
 
@@ -607,246 +609,364 @@
     return withTimeout(
       api.apiPost(endpoint, body || {}),
       REQUEST_TIMEOUT_MS,
-      "接口调用超时（" + REQUEST_TIMEOUT_MS / 1000 + " 秒），请刷新页面重试"
+      "接口调用超时，请刷新重试"
     );
   }
 
   function disableControls() {
-    var controls = document.querySelectorAll("button, select");
-    for (var index = 0; index < controls.length; index += 1) {
-      controls[index].disabled = true;
-    }
+    var controls = document.querySelectorAll("button, select, input");
+    for (var i = 0; i < controls.length; i += 1) controls[i].disabled = true;
   }
 
   function showBridgeMissing() {
     disableControls();
-    setBanner(
-      "页面桥接未加载：请从 AstrBot 的「插件管理 → 关注门控」打开本页面，或刷新页面重试。",
-      true
-    );
+    setBanner("页面桥接未加载：请从 AstrBot 的「插件管理 → 关注门控」打开本页面，或刷新页面重试。", true);
     setStatus("overview-status", "页面桥接未加载，无法读取数据。", true);
     setStatus("traces-status", "页面桥接未加载，无法读取数据。", true);
     $("traces-empty").hidden = false;
     $("traces-empty").textContent = "页面桥接未加载，无法读取数据。";
   }
 
-  function renderRuntime(runtime) {
-    var card = $("card-runtime");
-    var chips = $("runtime-chips");
-    chips.replaceChildren();
-    if (!runtime || typeof runtime !== "object" || Array.isArray(runtime)) {
-      card.hidden = true;
-      return;
-    }
-    var entries = Object.entries(runtime).slice(0, 8);
-    if (!entries.length) {
-      card.hidden = true;
-      return;
-    }
-    for (var index = 0; index < entries.length; index += 1) {
-      var key = entries[index][0];
-      var value = entries[index][1];
-      chips.appendChild(node("span", "pill", key + "：" + shortValue(value)));
-    }
-    card.hidden = false;
+  // ---------------- 总览与漏斗 ----------------
+
+  function renderFunnelBars(f) {
+    var wrap = $("funnel-bars");
+    wrap.replaceChildren();
+    var pool = Number(f.pool_not_chosen) || 0;
+    var pre = Number(f.prefilter_blocked) || 0;
+    var lg = Number(f.local_gate_skipped) || 0;
+    var judged = Number(f.jev_judged) || 0;
+    var acts = Number(f.jev_acts) || 0;
+    var max = Math.max(pool + pre + lg + judged, pool, pre, lg, judged, 1);
+    var bars = [
+      ["候选池未选中", pool, "pool"],
+      ["预筛拦截", pre, "pre"],
+      ["本地二筛跳过（enforce）", lg, "lg"],
+      ["进入 Jev 判定", judged, "jev"],
+      ["其中：触发回复", acts, "act"]
+    ];
+    bars.forEach(function (b) {
+      var row = node("div", "fbar");
+      row.appendChild(node("span", "fbar-label", b[0]));
+      var track = node("div", "fbar-track");
+      var fill = node("div", "fbar-fill " + b[2]);
+      fill.style.width = (b[1] <= 0 ? 0 : Math.max(2, (b[1] * 100) / max)) + "%";
+      track.appendChild(fill);
+      row.appendChild(track);
+      row.appendChild(node("span", "fbar-val", b[1] + " 条"));
+      wrap.appendChild(row);
+    });
   }
+
+  function renderOverview(data) {
+    state.overview = data;
+    setText("ver-pill", "v" + (data.version || "-"));
+    setText("mode-pill", "门控 " + modeLabel(data.mode));
+
+    var f = data.funnel || {};
+    var p = data.pool_stats || {};
+    var pc = data.candidate_pool || {};
+    var lg = data.local_gate || {};
+    var fu = data.followup || {};
+    var fc = fu.config || {};
+    var fuStat = fu.stats || {};
+    var ts = data.trace_stats || {};
+
+    setText("c-pool", num(f.pool_not_chosen));
+    setText(
+      "c-pool-hint",
+      "池窗口 " + num(p.windows) + "（多候选 " + num(p.multi_windows) + " · 覆盖 " + num(p.override_windows) + "）· 模式 " + modeLabel(pc.mode)
+    );
+
+    setText("c-pre", num(f.prefilter_blocked));
+    setText("c-pre-hint", "其中 embedding 高分未过阈值或 rerank 低于阈值的消息");
+
+    setText("c-lg", lg.mode === "enforce" ? num(f.local_gate_skipped) + " 跳过" : num(f.local_gate_would_skip) + " 会跳过");
+    setText(
+      "c-lg-hint",
+      "模式 " + modeLabel(lg.mode) + " · 阈值 " + num(lg.threshold, 3) + " · " + (lg.model_valid ? "模型就绪" : "模型不可用")
+    );
+
+    setText("c-jev", num(f.jev_judged) + " / " + num(f.jev_acts));
+    var jevRate = Number(f.jev_judged) > 0 ? ((Number(f.jev_acts) * 100) / Number(f.jev_judged)).toFixed(1) + "%" : "-";
+    setText("c-jev-hint", "回复率 " + jevRate + " · 判定异常 " + num(f.jev_errors) + " · 题数 " + ((data.judge && data.judge.question_count) || "-"));
+
+    setText("c-fu", num(f.followup_judge_yes) + " / " + num(f.followup_judge_no));
+    setText(
+      "c-fu-hint",
+      "窗口内判 yes/no（失败 " + num(f.followup_judge_error) + "）· 当前活跃窗口 " + ((fu.active_sessions || []).length)
+    );
+
+    setText("c-trace", num(ts.total));
+    setText("c-trace-hint", "发送成功 " + num(ts.send_ok) + " · 失败 " + num(ts.send_failed) + "（不含未写 trace 的池筛除）");
+
+    setText("funnel-window-label", WINDOW_LABELS[data.window] || data.window);
+    renderFunnelBars(f);
+
+    // 续聊面板
+    var fuOn = fc.enabled !== false;
+    setText("fu-state-pill", fuOn ? "已开启" : "已关闭");
+    $("fu-state-pill").className = "pill " + (fuOn ? "on" : "off");
+
+    var chips = $("fu-stats-chips");
+    chips.replaceChildren();
+    [
+      "本次加载以来",
+      "开窗 " + num(fuStat.windows_opened),
+      "判 YES " + num(fuStat.judge_yes),
+      "判 NO " + num(fuStat.judge_no),
+      "判别失败 " + num(fuStat.judge_error),
+      "空段跳过 " + num(fuStat.judge_skipped_empty),
+      "实际续聊发出 " + num(fuStat.followup_sent),
+      "@让位关闭 " + num(fuStat.cancel_direct_bot)
+    ].forEach(function (t, i) {
+      chips.appendChild(node("span", i === 0 ? "muted" : "pill", t));
+    });
+
+    var sessions = Array.isArray(fu.active_sessions) ? fu.active_sessions : [];
+    var sWrap = $("fu-sessions");
+    sWrap.replaceChildren();
+    $("fu-sessions-empty").hidden = sessions.length > 0;
+    sessions.forEach(function (s) {
+      var box = node("div", "session-item");
+      box.appendChild(node("span", "g", "群 " + (s.group_id || "-")));
+      box.appendChild(node("span", "pill on", "第 " + (Number(s.segment_index || 0) + 1) + "/" + (s.segment_total || "-") + " 档"));
+      var bufferCount = s.buffer_count == null ? 0 : s.buffer_count;
+      var k1 = node("span", "kv");
+      k1.appendChild(document.createTextNode("本段已收集 "));
+      k1.appendChild(node("strong", null, String(bufferCount) + " 条"));
+      box.appendChild(k1);
+
+      var k2 = node("span", "kv");
+      var nextTxt;
+      if (s.pending_reply) {
+        nextTxt = "已触发回复，等待发出确认…";
+      } else if (s.next_judge_in_s !== null && s.next_judge_in_s !== undefined) {
+        nextTxt = "约 " + Math.max(0, Math.ceil(Number(s.next_judge_in_s))) + " 秒后判别";
+      } else {
+        nextTxt = "处理中";
+      }
+      k2.appendChild(document.createTextNode("下一步："));
+      k2.appendChild(node("strong", null, nextTxt));
+      box.appendChild(k2);
+
+      var k3 = node("span", "kv", "自动跟进第 " + num(s.chain_depth) + " 轮（上限 " + num(fc.max_rounds) + "）· 链持续 " + num(s.chain_age_s) + " 秒");
+      box.appendChild(k3);
+      sWrap.appendChild(box);
+    });
+
+    if (!dirty.fu) {
+      $("fu-enabled").checked = fc.enabled !== false;
+      $("fu-after-main").checked = fc.after_main_reply !== false;
+      $("fu-quiet").checked = fc.respect_quiet_hours !== false;
+      $("fu-backoffs").value = (fc.backoffs || [30, 60, 90]).join(", ");
+      $("fu-max-rounds").value = fc.max_rounds || 4;
+      $("fu-max-chain-sec").value = fc.max_chain_seconds || 900;
+      $("fu-judge-timeout").value = fc.judge_timeout || 30;
+      renderFuProviderOptions(fc.judge_provider_id || "");
+    }
+
+    // 本地二筛面板
+    var lgStatus = $("lg-status-chips");
+    lgStatus.replaceChildren();
+    [
+      "模式 " + modeLabel(lg.mode),
+      "阈值 " + num(lg.threshold, 3),
+      lg.model_valid ? "模型已加载" : (lg.model_exists ? "模型文件校验失败" : "模型文件不存在"),
+      "当前窗口打分 " + num(f.local_gate_scored) + " 条"
+    ].forEach(function (t, i) {
+      lgStatus.appendChild(node("span", i < 2 ? "pill badge" : (i === 2 && !lg.model_valid ? "pill warn" : "pill"), t));
+    });
+    var lm = lg.model_meta || {};
+    var metaParts = ["路径：" + (lg.model_path || "-")];
+    if (lm.trained_on) metaParts.push("训练区间 " + lm.trained_on + "（样本 " + (lm.n != null ? lm.n : "-") + "，回复 " + (lm.act != null ? lm.act : "-") + "）");
+    setText("lg-meta-text", metaParts.join(" · "));
+    if (!dirty.lg) {
+      $("lg-mode").value = lg.mode || "off";
+      $("lg-threshold").value = lg.threshold != null ? lg.threshold : 0.04;
+      $("lg-path").value = lg.model_path || "local_gate_model.json";
+    }
+
+    // 候选池面板
+    var pStatus = $("pool-status-chips");
+    pStatus.replaceChildren();
+    [
+      "模式 " + modeLabel(pc.mode),
+      "窗口 " + num(p.windows),
+      "多候选窗口 " + num(p.multi_windows),
+      "覆盖替换 " + num(p.override_windows)
+    ].forEach(function (t, i) {
+      pStatus.appendChild(node("span", i === 0 ? "pill badge" : "pill", t));
+    });
+    setText(
+      "pool-groups-text",
+      "生效群：" + ((pc.groups && pc.groups.length) ? pc.groups.join(", ") : "全部群") + " · 最大候选数 " + num(pc.max_candidates)
+    );
+    if (!dirty.pool) {
+      $("pool-mode").value = pc.mode || "off";
+      $("pool-win").value = pc.window_seconds || 8;
+      $("pool-merge").value = pc.merge_seconds != null ? pc.merge_seconds : 6;
+      $("pool-margin").value = pc.override_margin != null ? pc.override_margin : 0.5;
+    }
+
+    setStatus("overview-status", "数据已更新 · " + (data.now_text || "-") + " · 窗口 " + (WINDOW_LABELS[data.window] || data.window), false);
+  }
+
+  function renderFuProviderOptions(current) {
+    var sel = $("fu-provider");
+    var existing = sel.value;
+    sel.replaceChildren();
+    var defaultOpt = node("option", null, "跟随当前会话主聊模型（默认）");
+    defaultOpt.value = "";
+    sel.appendChild(defaultOpt);
+    var providers = (state.overview && state.overview.chat_providers) || [];
+    var found = current === "";
+    providers.forEach(function (p) {
+      if (!p || !p.id) return;
+      var label = String(p.id);
+      if (p.model) label += " · " + p.model;
+      if (p.enabled === false) label += "（已禁用）";
+      var opt = node("option", null, label);
+      opt.value = String(p.id);
+      sel.appendChild(opt);
+      if (opt.value === current) found = true;
+    });
+    if (current && !found) {
+      var customOpt = node("option", null, current + "（当前配置）");
+      customOpt.value = current;
+      sel.appendChild(customOpt);
+    }
+    sel.value = found || current ? current : existing || "";
+  }
+
+  async function loadOverview() {
+    try {
+      var data = await getJson("webui/overview", { window: state.window });
+      if (!data || data.ok === false) throw new Error((data && data.error) || "总览接口返回失败");
+      renderOverview(data);
+      setBanner("", false);
+    } catch (error) {
+      setStatus("overview-status", "读取总览失败：" + errorText(error), true);
+    }
+  }
+
+  async function saveModuleSettings(body, statusId, dirtyKey) {
+    setStatus(statusId, "保存中…", false);
+    try {
+      var res = await postJson("webui/settings", body);
+      if (!res || res.ok === false) throw new Error((res && res.error) || "保存失败");
+      dirty[dirtyKey] = false;
+      setStatus(statusId, "已保存（" + (res.count != null ? res.count : "-") + " 项），落盘成功。", false);
+      await loadOverview();
+    } catch (error) {
+      setStatus(statusId, "保存失败：" + errorText(error), true);
+    }
+  }
+
+  // ---------------- 判断模型 ----------------
 
   function decisionOptionText(provider) {
     var label = String(provider.id || "");
-    if (provider.model) {
-      label += " · " + provider.model;
-    }
-    if (provider.type) {
-      label += " · " + provider.type;
-    }
-    if (!provider.enabled) {
-      label += "（已禁用）";
-    }
+    if (provider.model) label += " · " + provider.model;
+    if (provider.type) label += " · " + provider.type;
+    if (!provider.enabled) label += "（已禁用）";
     return label;
   }
 
   function renderDecisionProviders(data) {
     var select = $("decision-provider");
-    if (!select) {
-      return;
-    }
-    var providers = Array.isArray(data.providers) ? data.providers : [];
     select.replaceChildren();
-    var fallback = node("option", null, "（AstrBot 默认）");
+    var fallback = node("option", null, "（AstrBot 默认判断模型）");
     fallback.value = "";
     select.appendChild(fallback);
+    var providers = Array.isArray(data.providers) ? data.providers : [];
     providers.forEach(function (item) {
-      if (!item || !item.id) {
-        return;
-      }
+      if (!item || !item.id) return;
       var option = node("option", null, decisionOptionText(item));
       option.value = String(item.id);
       select.appendChild(option);
     });
     var current = data.provider_id || "";
     var found = false;
-    for (var index = 0; index < select.options.length; index += 1) {
-      if (select.options[index].value === current) {
-        found = true;
-        break;
-      }
+    for (var i = 0; i < select.options.length; i += 1) {
+      if (select.options[i].value === current) { found = true; break; }
     }
-    select.value = found ? current : "";
+    select.value = found ? current : current || "";
   }
 
-  function renderDecisionHint(data) {
+  function renderDecisionHint(data, questionCount) {
     var providers = Array.isArray(data.providers) ? data.providers : [];
-    var enabled = providers.filter(function (item) {
-      return item && item.enabled;
-    });
-    var defaultId = data.default_provider_id || "";
+    var enabled = providers.filter(function (p) { return p && p.enabled; });
     var parts = [];
-    if (!enabled.length) {
-      parts.push("AstrBot 里还没有已启用的判断模型，请先在「提供商 → 判断模型」添加。");
-    } else {
-      parts.push(
-        "AstrBot 已启用 " +
-          enabled.length +
-          " 个判断模型" +
-          (defaultId ? "，默认 " + defaultId : "") +
-          "。"
-      );
-    }
+    parts.push(enabled.length ? "已启用判断模型 " + enabled.length + " 个" : "未找到已启用的判断模型 Provider");
+    if (questionCount != null) parts.push("当前题数 " + questionCount + " 题");
+    if (data.default_provider_id) parts.push("AstrBot 默认模型 " + data.default_provider_id);
     var legacy = data.legacy || {};
-    parts.push(
-      "Jev 服务：" + (legacy.model || "-") + " @ " + (legacy.endpoint || "-")
-    );
-    setText("decision-hint", parts.join(" "));
+    parts.push("兜底接口（legacy）：" + (legacy.model || "-") + " @ " + (legacy.endpoint || "-"));
+    setText("decision-hint", parts.join(" · ") + "。");
   }
 
   function syncDecisionControls() {
-    var backend = $("decision-backend").value || "auto";
-    $("decision-provider").disabled = backend === "legacy";
+    $("decision-provider").disabled = $("decision-backend").value === "legacy";
   }
 
   async function loadDecision() {
     try {
       var data = await getJson("webui/decision");
-      if (!data || data.ok === false) {
-        throw new Error((data && data.error) || "判断模型接口返回失败");
-      }
+      if (!data || data.ok === false) throw new Error((data && data.error) || "判断模型接口返回失败");
       $("decision-backend").value = data.backend || "auto";
       renderDecisionProviders(data);
-      renderDecisionHint(data);
+      var qCount = state.overview && state.overview.judge ? state.overview.judge.question_count : null;
+      renderDecisionHint(data, qCount);
       syncDecisionControls();
-      setStatus("decision-status", "", false);
     } catch (error) {
       setStatus("decision-status", "读取判断模型配置失败：" + errorText(error), true);
     }
   }
 
   async function saveDecision() {
-    var button = $("decision-save");
-    button.disabled = true;
+    $("decision-save").disabled = true;
     setStatus("decision-status", "保存中…", false);
     try {
-      await postJson("webui/decision", {
+      var res = await postJson("webui/decision", {
         backend: $("decision-backend").value || "auto",
         provider_id: $("decision-provider").value || ""
       });
-      setStatus("decision-status", "已保存，下一次判定会使用新配置。", false);
+      if (!res || res.ok === false) throw new Error((res && res.error) || "保存失败");
+      setStatus("decision-status", "已保存，下一次判定使用新配置。", false);
       await loadDecision();
+      await loadOverview();
     } catch (error) {
       setStatus("decision-status", "保存失败：" + errorText(error), true);
     } finally {
-      button.disabled = false;
+      $("decision-save").disabled = false;
     }
   }
 
   async function testDecision() {
-    var button = $("decision-test");
-    button.disabled = true;
-    setStatus("decision-status", "测试中…", false);
+    var ok = typeof window.confirm === "function"
+      ? window.confirm("测试连接会向当前判断模型发起 1 次真实调用，可能产生 token / 次数计费。确定继续吗？")
+      : false;
+    if (!ok) {
+      setStatus("decision-status", "已取消测试（未发起任何模型调用）。", false);
+      return;
+    }
+    $("decision-test").disabled = true;
+    setStatus("decision-status", "测试调用中…", false);
     try {
-      var data = await postJson("webui/decision-test", {});
-      if (!data || data.ok === false) {
-        throw new Error((data && data.error) || "测试接口返回失败");
-      }
-      var backendLabel =
-        data.backend === "astrbot" ? "AstrBot 判断模型" : "Jev 服务";
-      var detail =
-        "连接正常（" +
-        backendLabel +
-        "，" +
-        (data.latency_ms == null ? "-" : data.latency_ms) +
-        " ms";
-      if (data.probability != null) {
-        detail += "，示例概率 " + formatScore(data.probability);
-      }
-      detail += "）";
-      setStatus("decision-status", detail, false);
+      var res = await postJson("webui/decision-test", {});
+      if (!res || res.ok === false) throw new Error((res && res.error) || "测试失败");
+      var latency = res.latency_ms != null ? Math.round(Number(res.latency_ms)) + " ms" : "-";
+      var prob = res.probability != null ? num(res.probability, 3) : "-";
+      setStatus("decision-status", "测试成功 · 后端 " + (res.backend || "-") + " · 延迟 " + latency + " · 概率 " + prob + "（已消耗 1 次模型调用）", false);
     } catch (error) {
       setStatus("decision-status", "测试失败：" + errorText(error), true);
     } finally {
-      button.disabled = false;
+      $("decision-test").disabled = false;
     }
   }
 
-  async function loadStatus() {
-    try {
-      var data = await getJson("webui/status");
-      if (!data || data.ok === false) {
-        throw new Error((data && data.error) || "状态接口返回失败");
-      }
-      setText("card-mode", modeLabel(data.mode));
-      setText(
-        "card-mode-hint",
-        "v" + (data.version || "-") + " · trace " + (data.trace_enabled ? "已启用" : "未启用")
-      );
-      setText("card-recent", data.recent_count == null ? "0" : String(data.recent_count));
-      setText("card-recent-hint", "近 1 小时写入的 trace 数");
-      renderRuntime(data.runtime);
-      setStatus("overview-status", "状态已更新，数据时间为 " + (data.now_text || "-"), false);
-      if (!data.trace_enabled && data.store_available) {
-        setBanner(
-          "trace 存储未启用（trace_enable=false）：新的判定不会写入，页面只展示历史数据。",
-          false
-        );
-      } else if (!data.trace_enabled) {
-        setBanner("trace 存储不可用：无法读取判定记录，请检查插件数据目录权限。", true);
-      }
-    } catch (error) {
-      setText("card-mode", "-");
-      setText("card-mode-hint", "状态加载失败");
-      setStatus("overview-status", "状态加载失败：" + errorText(error), true);
-    }
-  }
-
-  async function loadStats() {
-    setText("card-total-label", "判定数 · " + windowLabel(state.window));
-    try {
-      var data = await getJson("webui/stats", { window: state.window });
-      if (!data || data.ok === false) {
-        throw new Error((data && data.error) || "统计接口返回失败");
-      }
-      var byAction = data.by_action && typeof data.by_action === "object" ? data.by_action : {};
-      setText("card-total", data.total == null ? "0" : String(data.total));
-      setText(
-        "card-total-hint",
-        "平均分 " + formatScore(data.avg_score) +
-          " · 发送失败 " + (data.send_failed == null ? "0" : String(data.send_failed))
-      );
-      setText(
-        "card-actions",
-        String(byAction.reply || 0) + " / " + String(byAction.silence || 0)
-      );
-      setText(
-        "card-actions-hint",
-        "等待 " + String(byAction.wait || 0) + " · 丢弃 " + String(byAction.drop || 0)
-      );
-    } catch (error) {
-      setText("card-total", "-");
-      setText("card-total-hint", "统计加载失败");
-      setText("card-actions", "-");
-      setText("card-actions-hint", "");
-      setStatus("overview-status", "统计加载失败：" + errorText(error), true);
-    }
-  }
+  // ---------------- Trace 列表 / 详情 / 导出 ----------------
 
   function renderTraces() {
     var tbody = $("trace-rows");
@@ -854,73 +974,50 @@
     var traces = state.traces;
     if (!traces.length) {
       $("traces-empty").hidden = false;
-      $("traces-empty").textContent = EMPTY_TEXT;
+      $("traces-empty").textContent = "暂无符合条件的记录。";
       return;
     }
     $("traces-empty").hidden = true;
-    for (var index = 0; index < traces.length; index += 1) {
-      (function (trace) {
-        var row = document.createElement("tr");
-        row.tabIndex = 0;
-        row.setAttribute("role", "button");
-        row.title = "点击查看该 trace 的详情时间线";
-        row.appendChild(td(trace.time || formatTs(trace.ts) || "-"));
-        row.appendChild(td(trace.group_id || "-"));
-        var actionCell = document.createElement("td");
-        actionCell.appendChild(
-          node("span", "pill" + actionClass(trace.action), actionLabel(trace.action))
-        );
-        row.appendChild(actionCell);
-        row.appendChild(td(formatScore(trace.score)));
-        var reasonCell = document.createElement("td");
-        reasonCell.className = "reason-cell";
-        reasonCell.appendChild(node("span", "reason-text", trace.reason || "-"));
-        row.appendChild(reasonCell);
-        row.appendChild(td(String(trace.event_count == null ? 0 : trace.event_count)));
-        function open() {
-          openDetail(trace.trace_id);
-        }
-        row.addEventListener("click", open);
-        row.addEventListener("keydown", function (event) {
-          if (event.key === "Enter" || event.key === " ") {
-            event.preventDefault();
-            open();
-          }
-        });
-        tbody.appendChild(row);
-      })(traces[index]);
-    }
+    traces.forEach(function (trace) {
+      var row = document.createElement("tr");
+      row.tabIndex = 0;
+      row.setAttribute("role", "button");
+      row.title = "点击查看详情时间线";
+      row.appendChild(node("td", null, trace.time || formatTs(trace.ts) || "-"));
+      row.appendChild(node("td", null, trace.group_id || "-"));
+      var actionCell = document.createElement("td");
+      actionCell.appendChild(node("span", "pill" + actionClass(trace.action), actionLabel(trace.action)));
+      row.appendChild(actionCell);
+      row.appendChild(node("td", null, formatScore(trace.score)));
+      var reasonCell = node("td", "reason-cell");
+      reasonCell.appendChild(node("span", "reason-text", trace.reason || "-"));
+      row.appendChild(reasonCell);
+      row.appendChild(node("td", null, String(trace.event_count == null ? 0 : trace.event_count)));
+      function open() { openDetail(trace.trace_id); }
+      row.addEventListener("click", open);
+      row.addEventListener("keydown", function (ev) {
+        if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); open(); }
+      });
+      tbody.appendChild(row);
+    });
   }
 
   async function loadTraces() {
-    var limitSelect = $("limit");
-    var actionSelect = $("action-filter");
-    var limit = limitSelect ? limitSelect.value || "50" : "50";
-    var action = actionSelect ? actionSelect.value : "";
-    var params = { limit: limit };
-    if (action) {
-      params.action = action;
-    }
-    state.traces = [];
-    $("trace-rows").replaceChildren();
-    $("traces-empty").hidden = true;
+    var params = {
+      limit: $("limit").value || "50",
+      action: $("action-filter").value || "",
+      keyword: ($("reason-keyword").value || "").trim()
+    };
     setStatus("traces-status", "加载中…", false);
     try {
       var data = await getJson("webui/traces", params);
-      if (!data || data.ok === false) {
-        throw new Error((data && data.error) || "列表接口返回失败");
-      }
+      if (!data || data.ok === false) throw new Error((data && data.error) || "列表接口返回失败");
       state.traces = Array.isArray(data.traces) ? data.traces : [];
       renderTraces();
-      setStatus(
-        "traces-status",
-        "共 " + state.traces.length + " 条" + (action ? "（动作：" + actionLabel(action) + "）" : ""),
-        false
-      );
+      setStatus("traces-status", "共 " + state.traces.length + " 条" + (params.keyword ? "（关键字：" + params.keyword + "）" : ""), false);
     } catch (error) {
       state.traces = [];
-      $("traces-empty").hidden = false;
-      $("traces-empty").textContent = "列表加载失败，请稍后重试。";
+      renderTraces();
       setStatus("traces-status", "加载失败：" + errorText(error), true);
     }
   }
@@ -928,8 +1025,7 @@
   function renderEvent(event) {
     var item = document.createElement("li");
     var head = node("div", "ev-head");
-    var stage = event && event.stage ? event.stage : "(unknown)";
-    head.appendChild(node("span", "pill stage", stage));
+    head.appendChild(node("span", "pill stage", (event && event.stage) || "(unknown)"));
     head.appendChild(node("span", "ev-time", formatTs(event && event.ts) || "-"));
     item.appendChild(head);
     var pre = document.createElement("pre");
@@ -949,119 +1045,172 @@
       ["动作", actionLabel(trace.action)],
       ["分数", formatScore(trace.score)],
       ["原因", trace.reason || "-"],
-      ["正文 hash", trace.content_hash || "-"],
-      ["正文长度", trace.content_len == null ? "-" : String(trace.content_len)],
-      ["发送结果", trace.send_ok === true ? "成功" : trace.send_ok === false ? "失败" : "-"]
+      ["发送", trace.send_ok === true ? "成功" : (trace.send_ok === false ? "失败/未发送" : "-")]
     ];
-    for (var index = 0; index < fields.length; index += 1) {
-      meta.appendChild(node("dt", null, fields[index][0]));
-      meta.appendChild(node("dd", null, fields[index][1]));
+    if (trace.extra && trace.extra.local_gate) {
+      fields.push(["本地二筛", prettyData(trace.extra.local_gate)]);
     }
+    if (trace.extra && trace.extra.pool) {
+      fields.push(["候选池", prettyData(trace.extra.pool)]);
+    }
+    fields.forEach(function (pair) {
+      meta.appendChild(node("dt", null, pair[0]));
+      meta.appendChild(node("dd", null, pair[1]));
+    });
+    var tl = $("timeline");
+    tl.replaceChildren();
     var events = Array.isArray(trace.events) ? trace.events : [];
-    var timeline = $("timeline");
-    timeline.replaceChildren();
-    for (var eventIndex = 0; eventIndex < events.length; eventIndex += 1) {
-      timeline.appendChild(renderEvent(events[eventIndex]));
-    }
     if (!events.length) {
-      timeline.appendChild(node("li", "muted", "该 trace 没有事件记录。"));
+      var li = node("li", "empty", "没有事件记录");
+      tl.appendChild(li);
+    } else {
+      events.forEach(function (ev) { tl.appendChild(renderEvent(ev)); });
     }
-    setStatus("detail-status", "事件 " + events.length + " 条", false);
   }
 
   async function openDetail(traceId) {
+    if (!traceId) return;
     $("detail-panel").hidden = false;
-    $("detail-meta").replaceChildren();
-    $("timeline").replaceChildren();
-    if (!traceId) {
-      setStatus("detail-status", "该记录缺少 trace_id，无法查看详情。", true);
-      return;
-    }
     setStatus("detail-status", "加载中…", false);
     try {
       var data = await getJson("webui/trace", { trace_id: traceId });
-      if (!data || data.ok === false) {
-        throw new Error((data && data.error) || "详情接口返回失败");
-      }
+      if (!data || data.ok === false) throw new Error((data && data.error) || "未找到该 trace");
       renderDetail(data);
-      $("detail-panel").scrollIntoView({ behavior: "smooth", block: "start" });
+      setStatus("detail-status", "", false);
+      $("detail-panel").scrollIntoView({ behavior: "smooth", block: "nearest" });
     } catch (error) {
-      setStatus("detail-status", "详情加载失败：" + errorText(error), true);
+      setStatus("detail-status", "读取详情失败：" + errorText(error), true);
     }
   }
 
-  async function exportTraces() {
-    var daysSelect = $("export-days");
-    var days = daysSelect ? daysSelect.value || "3" : "3";
-    var button = $("export");
-    button.disabled = true;
-    setStatus("export-status", "正在生成导出…", false);
+  function fileStamp() {
+    var now = new Date();
+    function pad(n) { return String(n).padStart(2, "0"); }
+    return String(now.getFullYear()) + pad(now.getMonth() + 1) + pad(now.getDate()) + "-" + pad(now.getHours()) + pad(now.getMinutes()) + pad(now.getSeconds());
+  }
+
+  async function downloadExport() {
+    $("export").disabled = true;
+    setStatus("export-status", "正在生成导出文件…", false);
     try {
-      var data = await getJson("webui/export", { days: days });
-      if (!data || data.ok === false) {
-        throw new Error((data && data.error) || "导出接口返回失败");
-      }
-      var blob = new Blob([JSON.stringify(data, null, 2)], {
-        type: "application/json;charset=utf-8"
-      });
+      var data = await getJson("webui/export", { days: $("export-days").value || "3" });
+      if (!data || data.ok === false) throw new Error((data && data.error) || "导出失败");
+      var blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json;charset=utf-8" });
       var url = URL.createObjectURL(blob);
-      var link = document.createElement("a");
-      link.href = url;
-      link.download = "attention-gate-traces-" + fileStamp() + ".json";
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      setTimeout(function () {
-        URL.revokeObjectURL(url);
-      }, 2000);
-      var count =
-        data.count == null
-          ? Array.isArray(data.traces)
-            ? data.traces.length
-            : 0
-          : data.count;
-      setStatus(
-        "export-status",
-        "已导出 " + count + " 条（已脱敏，不含正文原文，最多 500 条）",
-        false
-      );
+      var a = document.createElement("a");
+      a.href = url;
+      a.download = "attention-gate-traces-" + fileStamp() + ".json";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+      setStatus("export-status", "已导出 " + (data.count || 0) + " 条（已脱敏）。", false);
     } catch (error) {
       setStatus("export-status", "导出失败：" + errorText(error), true);
     } finally {
-      button.disabled = false;
+      $("export").disabled = false;
     }
   }
 
-  async function refreshAll() {
-    var button = $("refresh");
-    if (button) {
-      button.disabled = true;
-    }
-    setStatus("overview-status", "", false);
-    try {
-      await Promise.all([loadStatus(), loadStats(), loadTraces(), loadDecision()]);
-    } finally {
-      if (button) {
-        button.disabled = false;
-      }
-    }
+  // ---------------- 生命周期与事件绑定 ----------------
+
+  function bindDirtyInputs(ids, key) {
+    ids.forEach(function (id) {
+      var el = $(id);
+      if (!el) return;
+      var handler = function () { dirty[key] = true; };
+      el.addEventListener("input", handler);
+      el.addEventListener("change", handler);
+    });
   }
 
   function bindEvents() {
-    $("refresh").addEventListener("click", refreshAll);
     $("window").addEventListener("change", function () {
       state.window = $("window").value || "24h";
-      loadStats();
+      loadOverview();
+      loadTraces();
     });
-    $("action-filter").addEventListener("change", loadTraces);
-    $("limit").addEventListener("change", loadTraces);
-    $("export").addEventListener("click", exportTraces);
+    $("refresh").addEventListener("click", function () { refreshAll(); });
+    $("auto-refresh").addEventListener("change", function () {
+      if (state.timer) { clearInterval(state.timer); state.timer = null; }
+      if ($("auto-refresh").checked) {
+        state.timer = setInterval(function () {
+          loadOverview();
+          loadTraces();
+        }, 10000);
+      }
+    });
+
+    bindDirtyInputs(["fu-enabled", "fu-after-main", "fu-quiet", "fu-backoffs", "fu-max-rounds", "fu-max-chain-sec", "fu-provider", "fu-judge-timeout"], "fu");
+    $("fu-save").addEventListener("click", function () {
+      var backoffText = ($("fu-backoffs").value || "").trim();
+      if (!backoffText) {
+        setStatus("fu-status", "退避梯度不能为空（例如 30, 60, 90）", true);
+        return;
+      }
+      saveModuleSettings(
+        {
+          followup_enabled: $("fu-enabled").checked,
+          followup_after_main_reply: $("fu-after-main").checked,
+          followup_respect_quiet_hours: $("fu-quiet").checked,
+          followup_backoff_seconds: backoffText,
+          followup_max_chain_rounds: Number($("fu-max-rounds").value),
+          followup_max_chain_seconds: Number($("fu-max-chain-sec").value),
+          followup_judge_timeout_seconds: Number($("fu-judge-timeout").value),
+          followup_judge_provider_id: $("fu-provider").value || ""
+        },
+        "fu-status",
+        "fu"
+      );
+    });
+
+    bindDirtyInputs(["lg-mode", "lg-threshold", "lg-path"], "lg");
+    $("lg-save").addEventListener("click", function () {
+      saveModuleSettings(
+        {
+          local_gate_mode: $("lg-mode").value || "off",
+          local_gate_threshold: Number($("lg-threshold").value),
+          local_gate_model_path: ($("lg-path").value || "").trim()
+        },
+        "lg-status",
+        "lg"
+      );
+    });
+
+    bindDirtyInputs(["pool-mode", "pool-win", "pool-merge", "pool-margin"], "pool");
+    $("pool-save").addEventListener("click", function () {
+      saveModuleSettings(
+        {
+          candidate_pool_mode: $("pool-mode").value || "off",
+          candidate_pool_window_seconds: Number($("pool-win").value),
+          candidate_pool_merge_seconds: Number($("pool-merge").value),
+          candidate_pool_override_margin: Number($("pool-margin").value)
+        },
+        "pool-status",
+        "pool"
+      );
+    });
+
     $("decision-backend").addEventListener("change", syncDecisionControls);
     $("decision-save").addEventListener("click", saveDecision);
     $("decision-test").addEventListener("click", testDecision);
-    $("close-detail").addEventListener("click", function () {
-      $("detail-panel").hidden = true;
+
+    $("traces-query").addEventListener("click", loadTraces);
+    $("action-filter").addEventListener("change", loadTraces);
+    $("limit").addEventListener("change", loadTraces);
+    $("reason-keyword").addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter") loadTraces();
     });
+    $("close-detail").addEventListener("click", function () { $("detail-panel").hidden = true; });
+    $("export").addEventListener("click", downloadExport);
+  }
+
+  async function refreshAll() {
+    await Promise.all([loadOverview(), loadDecision(), loadTraces()]);
+    if (state.overview) {
+      // overview 回来后再刷一次判断模型提示里的题数
+      loadDecision();
+    }
   }
 
   async function start() {
@@ -1070,24 +1219,15 @@
     try {
       if (typeof api.ready === "function") {
         readyOk = await Promise.race([
-          Promise.resolve(api.ready()).then(function () {
-            return true;
-          }),
-          new Promise(function (resolve) {
-            setTimeout(function () {
-              resolve(false);
-            }, 8000);
-          })
+          Promise.resolve(api.ready()).then(function () { return true; }),
+          new Promise(function (resolve) { setTimeout(function () { resolve(false); }, 8000); })
         ]);
       }
-    } catch (error) {
+    } catch (e) {
       readyOk = false;
     }
     if (!readyOk) {
-      setBanner(
-        "等待 AstrBot 页面上下文超时：接口调用可能失败，请刷新页面或从插件管理页重新打开。",
-        true
-      );
+      setBanner("等待 AstrBot 页面上下文超时：接口调用可能失败，请刷新页面或从插件管理页重新打开。", true);
     }
     await refreshAll();
   }

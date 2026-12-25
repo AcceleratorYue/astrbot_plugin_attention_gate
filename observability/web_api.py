@@ -21,17 +21,22 @@
     /{plugin_name}/webui/trace    GET  （trace_id）
     /{plugin_name}/webui/export   GET  （days=3）
     /{plugin_name}/webui/decision GET/POST（读取状态；POST 保存 backend/provider_id）
-    /{plugin_name}/webui/decision-test POST（判断模型连通性测试）
+    /{plugin_name}/webui/decision-test POST（判断模型连通性测试，消耗 1 次模型调用）
+    /{plugin_name}/webui/overview GET （新版总览：漏斗/候选池/本地二筛/续聊实时快照）
+    /{plugin_name}/webui/settings POST（保存白名单内的模块参数）
 """
 
 from __future__ import annotations
 
 import asyncio
+import datetime as _dt
 import hashlib
 import inspect
+import json
 import math
 import re
 import time
+from pathlib import Path
 from typing import Any, Callable
 
 from astrbot.api import logger
@@ -85,6 +90,8 @@ _ROUTE_SUFFIXES = (
     "webui/export",
     "webui/decision",
     "webui/decision-test",
+    "webui/overview",
+    "webui/settings",
 )
 
 #: 判断模型后端可选项。
@@ -412,6 +419,7 @@ def build_traces(
     action: Any = "",
     since: Any = "",
     now: Any = None,
+    keyword: Any = "",
 ) -> dict[str, Any]:
     """构造 ``webui/traces`` 载荷。"""
     limit_value = parse_limit(limit)
@@ -427,10 +435,12 @@ def build_traces(
             "limit": limit_value,
             "since": since_value,
         }
+    kw = _as_text(keyword).strip().lower()
+    fetch_limit = min(1000, max(limit_value, limit_value * 6)) if kw else limit_value
     rows = _safe_call(
         store.list_traces,
         None,
-        limit=limit_value,
+        limit=fetch_limit,
         group_id=group_text,
         action=action_text,
         since=since_value,
@@ -440,12 +450,20 @@ def build_traces(
     traces = [
         summarize_trace(row, store=store) for row in rows if isinstance(row, dict)
     ]
+    if kw:
+        traces = [
+            item
+            for item in traces
+            if kw in item.get("reason", "").lower()
+            or kw in item.get("action", "").lower()
+        ][:limit_value]
     return {
         "ok": True,
         "traces": traces,
         "count": len(traces),
         "limit": limit_value,
         "since": since_value,
+        "keyword": _as_text(keyword).strip(),
     }
 
 
@@ -532,6 +550,411 @@ def build_export(
 
 
 # ---------------------------------------------------------------------------
+# 新版模块载荷（候选池 / 本地二筛 / 续聊窗口 / 漏斗）
+# ---------------------------------------------------------------------------
+
+MODULE_BACKENDS = ("off", "shadow", "enforce")
+MAX_JSONL_LINES_PER_FILE = 60000
+
+
+def _read_jsonl_window(
+    path: Path, since_ts: float, max_lines: int = MAX_JSONL_LINES_PER_FILE
+) -> list[dict[str, Any]]:
+    """读取文件中 ts >= since_ts 的记录，限制最多扫描行数，供只读统计使用。"""
+
+    out: list[dict[str, Any]] = []
+    try:
+        with Path(path).open("r", encoding="utf-8", errors="replace") as fh:
+            for idx, line in enumerate(fh):
+                if idx >= max_lines:
+                    break
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except Exception:  # noqa: BLE001
+                    continue
+                if not isinstance(row, dict):
+                    continue
+                ts = _opt_float(row.get("ts"))
+                if ts is not None and ts >= since_ts:
+                    out.append(row)
+    except OSError:
+        return []
+    return out
+
+
+def _day_files(root: Path, prefix: str, since_ts: float, now: float) -> list[Path]:
+    """找出时间窗口覆盖到的 ``prefix_YYYYMMDD.jsonl`` 文件。"""
+
+    if not root.is_dir():
+        return []
+    first_day = _dt.datetime.fromtimestamp(max(0.0, since_ts)).date() - _dt.timedelta(days=1)
+    last_day = _dt.datetime.fromtimestamp(now).date()
+    files: list[Path] = []
+    for path in sorted(root.glob(f"{prefix}_*.jsonl")):
+        m = re.search(r"(\d{8})$", path.stem)
+        if not m:
+            continue
+        try:
+            d = _dt.datetime.strptime(m.group(1), "%Y%m%d").date()
+        except ValueError:
+            continue
+        if first_day <= d <= last_day:
+            files.append(path)
+    return files
+
+
+def _resolve_root(data_dir: Any) -> Path | None:
+    raw = _safe_call(data_dir, None) if callable(data_dir) else data_dir
+    if isinstance(raw, Path):
+        return raw
+    if isinstance(raw, str) and raw.strip():
+        return Path(raw.strip())
+    return None
+
+
+def build_funnel(
+    data_dir: Any,
+    *,
+    window: Any = DEFAULT_WINDOW,
+    now: Any = None,
+) -> dict[str, Any]:
+    """从 ``decisions_*.jsonl`` 汇总当前窗口的真实漏斗（包含 pool_not_chosen 等非 trace 记录）。"""
+
+    name = normalize_window(window)
+    seconds = WINDOW_SECONDS[name]
+    current = _opt_float(now) or time.time()
+    since = current - seconds
+    stats = {
+        "pool_not_chosen": 0,
+        "prefilter_blocked": 0,
+        "local_gate_skipped": 0,
+        "local_gate_would_skip": 0,
+        "local_gate_scored": 0,
+        "jev_judged": 0,
+        "jev_acts": 0,
+        "jev_errors": 0,
+        "followup_judge_yes": 0,
+        "followup_judge_no": 0,
+        "followup_judge_error": 0,
+        "total_records": 0,
+    }
+    root = _resolve_root(data_dir)
+    if root is not None:
+        for path in _day_files(root, "decisions", since, current):
+            for row in _read_jsonl_window(path, since):
+                stats["total_records"] += 1
+                reason = _as_text(row.get("reason")).strip()
+                rsn_lower = reason.lower()
+                j = row.get("judge") if isinstance(row.get("judge"), dict) else {}
+                lg = j.get("local_gate") if isinstance(j.get("local_gate"), dict) else None
+                if lg is not None:
+                    stats["local_gate_scored"] += 1
+                    if lg.get("would_skip"):
+                        stats["local_gate_would_skip"] += 1
+                if rsn_lower in ("pool_not_chosen", "pool_fallback_not_chosen"):
+                    stats["pool_not_chosen"] += 1
+                elif rsn_lower.startswith(("prefilter_low", "rerank_low")):
+                    stats["prefilter_blocked"] += 1
+                elif rsn_lower.startswith("local_gate_low"):
+                    stats["local_gate_skipped"] += 1
+                elif rsn_lower.startswith("followup_judge"):
+                    if rsn_lower.startswith("followup_judge_error"):
+                        stats["followup_judge_error"] += 1
+                    elif rsn_lower.startswith("followup_judge_yes"):
+                        stats["followup_judge_yes"] += 1
+                    else:
+                        stats["followup_judge_no"] += 1
+                elif rsn_lower.startswith(("semantic:", "jev_error", "budget_exhausted", "jev_bad_response")):
+                    stats["jev_judged"] += 1
+                    if row.get("act"):
+                        stats["jev_acts"] += 1
+                    if rsn_lower.startswith("jev_error"):
+                        stats["jev_errors"] += 1
+    return {"ok": True, "window": name, "since": since, **stats}
+
+
+def build_pool_stats(
+    data_dir: Any,
+    *,
+    window: Any = DEFAULT_WINDOW,
+    now: Any = None,
+) -> dict[str, Any]:
+    """从 ``candidate_pool_*.jsonl`` 汇总候选池窗口与覆盖替换统计。"""
+
+    name = normalize_window(window)
+    seconds = WINDOW_SECONDS[name]
+    current = _opt_float(now) or time.time()
+    since = current - seconds
+    stats = {
+        "windows": 0,
+        "multi_windows": 0,
+        "override_windows": 0,
+        "candidate_items_total": 0,
+        "active_candidates_total": 0,
+    }
+    root = _resolve_root(data_dir)
+    if root is not None:
+        for path in _day_files(root, "candidate_pool", since, current):
+            for row in _read_jsonl_window(path, since):
+                stats["windows"] += 1
+                count = _opt_int(row.get("candidate_count")) or 0
+                ranked = row.get("ranked") if isinstance(row.get("ranked"), list) else []
+                active_n = len(ranked)
+                stats["candidate_items_total"] += count
+                stats["active_candidates_total"] += active_n
+                if active_n > 1 or count > 1:
+                    stats["multi_windows"] += 1
+                if row.get("override"):
+                    stats["override_windows"] += 1
+    return {"ok": True, "window": name, **stats}
+
+
+def normalize_module_settings(
+    payload: Any, chat_provider_ids: list[str] | tuple[str, ...] | None = None
+) -> dict[str, Any]:
+    """严格校验并只提取白名单配置项；非法输入抛 ValueError，不做部分写入。"""
+
+    if not isinstance(payload, dict):
+        raise ValueError("请求体必须是 JSON 对象")
+    allowed_keys = {
+        "local_gate_mode", "local_gate_threshold", "local_gate_model_path",
+        "candidate_pool_mode", "candidate_pool_window_seconds",
+        "candidate_pool_merge_seconds", "candidate_pool_override_margin",
+        "followup_enabled", "followup_after_main_reply", "followup_respect_quiet_hours",
+        "followup_max_chain_rounds", "followup_max_chain_seconds",
+        "followup_judge_timeout_seconds", "followup_reply_timeout_seconds",
+        "followup_backoff_seconds", "followup_judge_provider_id",
+    }
+    unknown = set(str(k) for k in payload.keys()) - allowed_keys
+    if unknown:
+        raise ValueError(f"不支持的配置字段: {', '.join(sorted(unknown))}")
+    allowed: dict[str, Any] = {}
+
+    def _bool_key(key: str) -> None:
+        if key in payload:
+            value = payload[key]
+            if isinstance(value, bool):
+                allowed[key] = value
+            elif isinstance(value, str) and value.strip().lower() in _TRUE_TEXT | _FALSE_TEXT:
+                allowed[key] = value.strip().lower() in _TRUE_TEXT
+            else:
+                raise ValueError(f"{key} 必须是布尔值")
+
+    def _float_key(key: str, lo: float, hi: float) -> None:
+        if key in payload:
+            v = _opt_float(payload[key])
+            if v is None or v < lo or v > hi:
+                raise ValueError(f"{key} 必须在 [{lo}, {hi}] 范围内")
+            allowed[key] = round(v, 6)
+
+    def _int_key(key: str, lo: int, hi: int) -> None:
+        if key in payload:
+            try:
+                v = int(payload[key])
+            except (TypeError, ValueError):
+                raise ValueError(f"{key} 必须是整数") from None
+            if v < lo or v > hi:
+                raise ValueError(f"{key} 必须在 [{lo}, {hi}] 之间")
+            allowed[key] = v
+
+    def _mode_key(key: str) -> None:
+        if key in payload:
+            v = str(payload[key] or "").strip().lower()
+            if v not in MODULE_BACKENDS:
+                raise ValueError(f"{key} 只能是 off / shadow / enforce")
+            allowed[key] = v
+
+    _mode_key("local_gate_mode")
+    _float_key("local_gate_threshold", 0.001, 0.95)
+    if "local_gate_model_path" in payload:
+        path_str = str(payload["local_gate_model_path"] or "").strip()
+        if not path_str or len(path_str) > 300:
+            raise ValueError("local_gate_model_path 长度需为 1-300 字符")
+        allowed["local_gate_model_path"] = path_str
+
+    _mode_key("candidate_pool_mode")
+    _float_key("candidate_pool_window_seconds", 2, 120)
+    _float_key("candidate_pool_merge_seconds", 0, 120)
+    _float_key("candidate_pool_override_margin", 0, 20)
+
+    _bool_key("followup_enabled")
+    _bool_key("followup_after_main_reply")
+    _bool_key("followup_respect_quiet_hours")
+    _int_key("followup_max_chain_rounds", 1, 20)
+    _int_key("followup_max_chain_seconds", 60, 86400)
+    _float_key("followup_judge_timeout_seconds", 1, 120)
+    _float_key("followup_reply_timeout_seconds", 5, 600)
+    if "followup_backoff_seconds" in payload:
+        raw = payload["followup_backoff_seconds"]
+        if isinstance(raw, str):
+            raw = [x for x in re.split(r"[,，\s]+", raw.strip()) if x]
+        if not isinstance(raw, list) or not raw or len(raw) > 6:
+            raise ValueError("followup_backoff_seconds 必须是 1-6 个数字的列表（如 30,60,90）")
+        nums: list[int | float] = []
+        for item in raw:
+            v = _opt_float(item)
+            if v is None or v <= 0 or v > 3600:
+                raise ValueError("followup_backoff_seconds 每项必须在 (0, 3600] 秒之间")
+            nums.append(int(v) if float(v).is_integer() else round(v, 2))
+        allowed["followup_backoff_seconds"] = nums
+    if "followup_judge_provider_id" in payload:
+        pid = str(payload["followup_judge_provider_id"] or "").strip()
+        if pid:
+            known = list(chat_provider_ids or [])
+            if known and pid not in known:
+                raise ValueError(f"followup_judge_provider_id 不是可用的聊天模型 Provider: {pid}")
+            if not re.fullmatch(r"[A-Za-z0-9_./:\-]{1,120}", pid):
+                raise ValueError("followup_judge_provider_id 含非法字符")
+        allowed["followup_judge_provider_id"] = pid
+
+    if not allowed:
+        raise ValueError("没有可保存的配置项（仅支持白名单字段）")
+    return allowed
+
+
+def build_local_gate_info(status_getter: Any) -> dict[str, Any]:
+    data = _safe_call(status_getter, None) if callable(status_getter) else None
+    if not isinstance(data, dict):
+        return {
+            "mode": "off",
+            "threshold": 0.04,
+            "model_path": "",
+            "model_valid": False,
+            "model_exists": False,
+            "model_meta": {},
+        }
+    return _json_safe(data)
+
+
+def build_followup_info(
+    config_getter: Any,
+    snapshot_getter: Any,
+    *,
+    now: Any = None,
+) -> dict[str, Any]:
+    _ = now
+    raw_backoff = _config_value(config_getter, "followup_backoff_seconds", [30, 60, 90])
+    if isinstance(raw_backoff, str):
+        backoff_items = [x for x in re.split(r"[,，\s]+", raw_backoff.strip()) if x]
+    elif isinstance(raw_backoff, list):
+        backoff_items = raw_backoff
+    else:
+        backoff_items = [30, 60, 90]
+    backoffs = [
+        v for v in (_opt_float(x) for x in backoff_items) if v is not None and v > 0
+    ] or [30, 60, 90]
+    provider_cfg = _as_text(
+        _config_value(config_getter, "followup_judge_provider_id", ""), ""
+    ).strip()
+
+    snapshot = _safe_call(snapshot_getter, None)
+    if not isinstance(snapshot, dict):
+        snapshot = {"stats": {}, "sessions": []}
+    sessions = snapshot.get("sessions") if isinstance(snapshot.get("sessions"), list) else []
+    enriched: list[dict[str, Any]] = []
+    for item in sessions:
+        if not isinstance(item, dict):
+            continue
+        row = dict(item)
+        seg_s = _opt_float(row.get("segment_seconds")) or 0.0
+        next_in = _opt_float(row.get("next_judge_in_s"))
+        if next_in is None and seg_s > 0:
+            elapsed = _opt_float(row.get("elapsed_in_segment_s")) or 0.0
+            next_in = max(0.0, seg_s - elapsed)
+        row["next_judge_in_s"] = round(next_in, 1) if next_in is not None else None
+        enriched.append(row)
+
+    stats_raw = snapshot.get("stats") if isinstance(snapshot.get("stats"), dict) else {}
+    stats = {str(k): max(0, _opt_int(v) or 0) for k, v in stats_raw.items()}
+    return {
+        "config": {
+            "enabled": _as_bool(_config_value(config_getter, "followup_enabled", True), True),
+            "after_main_reply": _as_bool(
+                _config_value(config_getter, "followup_after_main_reply", True), True
+            ),
+            "backoffs": backoffs,
+            "max_rounds": max(1, _opt_int(_config_value(config_getter, "followup_max_chain_rounds", 4)) or 4),
+            "max_chain_seconds": max(
+                60, _opt_int(_config_value(config_getter, "followup_max_chain_seconds", 900)) or 900
+            ),
+            "judge_provider_id": provider_cfg,
+            "judge_provider_label": provider_cfg or "跟随当前主聊模型",
+            "judge_timeout": _opt_float(
+                _config_value(config_getter, "followup_judge_timeout_seconds", 30.0)
+            )
+            or 30.0,
+            "respect_quiet_hours": _as_bool(
+                _config_value(config_getter, "followup_respect_quiet_hours", True), True
+            ),
+        },
+        "stats": stats,
+        "active_sessions": enriched,
+    }
+
+
+def build_overview(
+    *,
+    data_dir_getter: Any = None,
+    config_getter: Any = None,
+    mode: str = "",
+    version: str = "",
+    local_gate_status_getter: Any = None,
+    followup_snapshot_getter: Any = None,
+    chat_providers_getter: Any = None,
+    store: Any = None,
+    window: Any = DEFAULT_WINDOW,
+    now: Any = None,
+) -> dict[str, Any]:
+    name = normalize_window(window)
+    current = _opt_float(now) or time.time()
+    groups_raw = _config_value(config_getter, "candidate_pool_groups", [])
+    if isinstance(groups_raw, list):
+        pool_groups = [str(g).strip() for g in groups_raw if str(g).strip()]
+    elif str(groups_raw or "").strip():
+        pool_groups = [str(groups_raw).strip()]
+    else:
+        pool_groups = []
+
+    q_raw = _config_value(config_getter, "judge_questions", None)
+    q_count = len(q_raw) if isinstance(q_raw, list) else None
+    chat_providers = _safe_call(chat_providers_getter, None) if callable(chat_providers_getter) else []
+    if not isinstance(chat_providers, list):
+        chat_providers = []
+
+    trace_stats = _safe_call(store.stats, None, window_seconds=WINDOW_SECONDS[name]) if store is not None else _empty_stats()
+    return {
+        "ok": True,
+        "version": _as_text(version),
+        "mode": _as_text(mode),
+        "window": name,
+        "now": current,
+        "now_text": format_ts(current),
+        "funnel": build_funnel(data_dir_getter, window=name, now=current),
+        "pool_stats": build_pool_stats(data_dir_getter, window=name, now=current),
+        "trace_stats": _json_safe(trace_stats if isinstance(trace_stats, dict) else _empty_stats()),
+        "candidate_pool": {
+            "mode": _as_text(_config_value(config_getter, "candidate_pool_mode", "off")),
+            "groups": pool_groups,
+            "window_seconds": _opt_float(_config_value(config_getter, "candidate_pool_window_seconds", 8.0)) or 8.0,
+            "merge_seconds": _opt_float(_config_value(config_getter, "candidate_pool_merge_seconds", 6.0)) or 0.0,
+            "max_candidates": _opt_int(_config_value(config_getter, "candidate_pool_max", 8)) or 8,
+            "override_margin": _opt_float(_config_value(config_getter, "candidate_pool_override_margin", 0.5)) or 0.0,
+        },
+        "local_gate": build_local_gate_info(local_gate_status_getter),
+        "followup": build_followup_info(config_getter, followup_snapshot_getter, now=current),
+        "judge": {
+            "decision_backend": _as_text(_config_value(config_getter, "decision_backend", "auto")),
+            "decision_provider_id": _as_text(_config_value(config_getter, "decision_provider_id", "")),
+            "question_count": q_count,
+        },
+        "chat_providers": _json_safe(chat_providers),
+    }
+
+
+# ---------------------------------------------------------------------------
 # handler 与注册
 # ---------------------------------------------------------------------------
 
@@ -601,6 +1024,11 @@ def register_web_apis(
     decision_getter: Callable[[], Any] | None = None,
     decision_setter: Callable[[dict[str, Any]], Any] | None = None,
     decision_tester: Callable[[], Any] | None = None,
+    data_dir_getter: Any = None,
+    local_gate_status_getter: Callable[[], Any] | None = None,
+    followup_snapshot_getter: Callable[[], Any] | None = None,
+    chat_providers_getter: Callable[[], Any] | None = None,
+    settings_setter: Callable[[dict[str, Any]], Any] | None = None,
 ) -> int:
     """注册 WebUI 只读路由，返回成功注册的路由数。
 
@@ -642,13 +1070,29 @@ def register_web_apis(
     def _stats_job(window: Any) -> dict[str, Any]:
         return build_stats(_resolve_store(), window=window)
 
-    def _traces_job(limit: Any, group: Any, action: Any, since: Any) -> dict[str, Any]:
+    def _traces_job(
+        limit: Any, group: Any, action: Any, since: Any, keyword: Any = ""
+    ) -> dict[str, Any]:
         return build_traces(
             _resolve_store(),
             limit=limit,
             group=group,
             action=action,
             since=since,
+            keyword=keyword,
+        )
+
+    def _overview_job(window: Any) -> dict[str, Any]:
+        return build_overview(
+            data_dir_getter=data_dir_getter,
+            config_getter=config_getter,
+            mode=_as_text(_safe_call(mode_getter, "")),
+            version=version,
+            local_gate_status_getter=local_gate_status_getter,
+            followup_snapshot_getter=followup_snapshot_getter,
+            chat_providers_getter=chat_providers_getter,
+            store=_resolve_store(),
+            window=window,
         )
 
     def _trace_job(trace_id: Any) -> dict[str, Any]:
@@ -681,6 +1125,7 @@ def register_web_apis(
                 _query_value("group", ""),
                 _query_value("action", ""),
                 _query_value("since", ""),
+                _query_value("keyword", ""),
             )
         except Exception as exc:  # noqa: BLE001
             payload = _failure("读取 trace 列表失败", exc)
@@ -751,7 +1196,35 @@ def register_web_apis(
                 result = await result
         except Exception as exc:  # noqa: BLE001
             return _respond(_failure("判断模型测试失败", exc))
-        response = {"ok": True}
+        response = {"ok": True, "cost_notice": "已发起 1 次真实判断模型调用（可能产生计费/token 消耗）"}
+        if isinstance(result, dict):
+            response.update(result)
+        return _respond(response)
+
+    async def webui_overview() -> Any:
+        try:
+            payload = await asyncio.to_thread(
+                _overview_job, _query_value("window", DEFAULT_WINDOW)
+            )
+        except Exception as exc:  # noqa: BLE001
+            payload = _failure("读取总览失败", exc)
+        return _respond(payload)
+
+    async def webui_settings() -> Any:
+        if _request_method() != "POST":
+            return _respond({"ok": False, "error": "仅支持 POST"})
+        if not callable(settings_setter):
+            return _respond({"ok": False, "error": "模块参数保存接口未启用"})
+        body = await _request_body()
+        try:
+            result = settings_setter(body)
+            if inspect.isawaitable(result):
+                result = await result
+        except ValueError as exc:
+            return _respond({"ok": False, "error": str(exc)[:300]})
+        except Exception as exc:  # noqa: BLE001
+            return _respond(_failure("保存模块配置失败", exc))
+        response: dict[str, Any] = {"ok": True}
         if isinstance(result, dict):
             response.update(result)
         return _respond(response)
@@ -774,6 +1247,8 @@ def register_web_apis(
             ["POST"],
             "关注门控 WebUI：判断模型连通性测试",
         ),
+        ("webui/overview", webui_overview, ["GET"], "关注门控 WebUI：新版模块总览与漏斗"),
+        ("webui/settings", webui_settings, ["POST"], "关注门控 WebUI：模块参数白名单保存"),
     )
     registered = 0
     for suffix, handler, methods, desc in specs:
@@ -799,6 +1274,12 @@ __all__ = [
     "WINDOW_CHOICES",
     "WINDOW_SECONDS",
     "build_export",
+    "build_funnel",
+    "build_followup_info",
+    "build_local_gate_info",
+    "build_overview",
+    "build_pool_stats",
+    "normalize_module_settings",
     "build_stats",
     "build_status",
     "build_trace",

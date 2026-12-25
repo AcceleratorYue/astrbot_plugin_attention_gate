@@ -5,7 +5,7 @@
 本地特征训练逻辑回归分类器，输出 ``local_gate_model.json`` 供 ``local_gate_mode`` 使用。
 
 用法（需 numpy、scipy；用 astrbot 的 python 运行）：
-    python tools/train_local_gate.py --data-dir "D:\\...\\plugin_data\\astrbot_plugin_attention_gate" \
+    python tools/train_local_gate.py --data-dir "<plugin_data_dir>" \
         --days 20261210-20261216 --holdout 20261216 --out local_gate_model.json
 
 说明：

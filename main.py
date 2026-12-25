@@ -134,7 +134,7 @@ try:  # 包内加载
     )
     from .observability import TraceStore
     from .observability.log_retention import cleanup_daily_logs
-    from .observability.web_api import register_web_apis
+    from .observability.web_api import normalize_module_settings, register_web_apis
     from .send_gate import (
         ACTION_DROP,
         PRECHECK_SNAPSHOT_EXTRA,
@@ -165,7 +165,10 @@ except ImportError:  # 兼容测试直接 import main 的场景
     )
     from observability import TraceStore  # type: ignore[no-redef]
     from observability.log_retention import cleanup_daily_logs  # type: ignore[no-redef]
-    from observability.web_api import register_web_apis  # type: ignore[no-redef]
+    from observability.web_api import (  # type: ignore[no-redef]
+        normalize_module_settings,
+        register_web_apis,
+    )
     from send_gate import (  # type: ignore[no-redef]
         ACTION_DROP,
         PRECHECK_SNAPSHOT_EXTRA,
@@ -184,7 +187,7 @@ except ImportError:  # 兼容测试直接 import main 的场景
 decide_answers = decide_legacy
 
 PLUGIN_NAME = "astrbot_plugin_attention_gate"
-VERSION = "0.12.5"
+VERSION = "0.13.0"
 LOG = f"[{PLUGIN_NAME}]"
 
 DEFAULT_JEV_URL = "https://api.typesafe.ai/v1"
@@ -759,6 +762,11 @@ class AttentionGatePlugin(Star):
                 decision_getter=self._decision_ui_state,
                 decision_setter=self._save_decision_ui_settings,
                 decision_tester=self._test_decision_provider_ui,
+                data_dir_getter=self._data_dir_path,
+                local_gate_status_getter=self._local_gate_ui_status,
+                followup_snapshot_getter=self._followup_snapshot_for_ui,
+                chat_providers_getter=self._chat_providers_for_ui,
+                settings_setter=self._save_module_ui_settings,
             )
         except Exception as exc:  # noqa: BLE001
             logger.debug("%s 注册 WebUI API 失败: %s", LOG, exc)
@@ -1087,6 +1095,9 @@ class AttentionGatePlugin(Star):
                         "signals": ledger.get("signals"),
                         "content": str(record.get("content") or ""),
                         "pool": self._pool_info(event),
+                        "local_gate": judge.get("local_gate")
+                        if isinstance(judge, dict)
+                        else None,
                     },
                 }
             )
@@ -1829,6 +1840,132 @@ class AttentionGatePlugin(Star):
             provider_id or "(AstrBot 默认)",
         )
         return self._decision_ui_state()
+
+    def _local_gate_ui_status(self) -> dict[str, Any]:
+        """本地二筛当前模式与模型文件状态（供 WebUI，不写缓存、不刷告警）。"""
+
+        raw = str(
+            self._cfg("local_gate_model_path", local_gate.DEFAULT_MODEL_FILE)
+            or local_gate.DEFAULT_MODEL_FILE
+        ).strip()
+        path = Path(raw)
+        if not path.is_absolute():
+            path = self._data_dir_path() / path
+        exists = path.is_file()
+        meta: dict[str, Any] = {}
+        valid = False
+        if exists:
+            loaded = local_gate.load_model(path)
+            valid = loaded is not None
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except Exception:  # noqa: BLE001
+                data = None
+            if isinstance(data, dict):
+                for key in ("trained_on", "n", "act", "threshold_hint", "l2"):
+                    if key in data:
+                        meta[key] = data[key]
+                if isinstance(data.get("metrics"), dict):
+                    meta["metrics"] = data["metrics"]
+        return {
+            "mode": self._local_gate_mode(),
+            "threshold": self._local_gate_threshold(),
+            "model_path": raw,
+            "model_exists": exists,
+            "model_valid": valid,
+            "model_meta": meta,
+        }
+
+    def _followup_snapshot_for_ui(self) -> dict[str, Any]:
+        mgr = getattr(self, "_followup", None)
+        if mgr is None:
+            return {
+                "stats": {
+                    "windows_opened": 0,
+                    "windows_closed": 0,
+                    "judge_yes": 0,
+                    "judge_no": 0,
+                    "judge_error": 0,
+                    "judge_skipped_empty": 0,
+                    "followup_sent": 0,
+                    "cancel_direct_bot": 0,
+                },
+                "sessions": [],
+            }
+        return mgr.snapshot()
+
+    def _chat_providers_for_ui(self) -> list[dict[str, Any]]:
+        """列出聊天模型 Provider（从 provider_manager.provider_insts 识别，兼容无 type 字段配置）。"""
+
+        context = getattr(self, "context", None)
+        manager = getattr(context, "provider_manager", None)
+        cfg_by_id: dict[str, dict[str, Any]] = {}
+        for item in getattr(manager, "providers_config", None) or []:
+            if isinstance(item, dict) and str(item.get("id") or "").strip():
+                cfg_by_id[str(item["id"]).strip()] = item
+
+        providers: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        non_chat_types = {
+            "embedding", "rerank", "decision", "text_to_speech", "speech_to_text",
+            "openai_embedding", "dashscope_embedding", "tei_rerank", "bailian_rerank",
+            "vllm_rerank", "system_one_decision", "openai_decision",
+        }
+        insts = getattr(manager, "provider_insts", None) or []
+        for inst in insts:
+            cfg = getattr(inst, "provider_config", None) or {}
+            pid = str(cfg.get("id") or "").strip()
+            if not pid or pid in seen:
+                continue
+            saved = cfg_by_id.get(pid, cfg)
+            providers.append(
+                {
+                    "id": pid,
+                    "model": str(cfg.get("model") or saved.get("model") or ""),
+                    "type": str(saved.get("type") or "chat"),
+                    "enabled": saved.get("enable", True) is not False,
+                }
+            )
+            seen.add(pid)
+        if not providers:
+            for pid, item in cfg_by_id.items():
+                ptype = str(item.get("provider_type") or item.get("type") or "")
+                if ptype in non_chat_types:
+                    continue
+                providers.append(
+                    {
+                        "id": pid,
+                        "model": str(item.get("model") or ""),
+                        "type": ptype or "chat",
+                        "enabled": item.get("enable", True) is not False,
+                    }
+                )
+        return providers
+
+    async def _save_module_ui_settings(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """保存 WebUI 白名单模块配置（续聊窗口 / 本地二筛 / 候选池）。"""
+
+        chat_ids = [
+            p["id"]
+            for p in self._chat_providers_for_ui()
+            if p.get("enabled") is not False and p.get("id")
+        ]
+        updates = normalize_module_settings(payload, chat_ids)
+        for key, value in updates.items():
+            self.config[key] = value
+        save_async = getattr(self.config, "save_config_async", None)
+        if callable(save_async):
+            await save_async()
+        else:
+            save = getattr(self.config, "save_config", None)
+            if callable(save):
+                save()
+        logger.info(
+            "%s WebUI 模块配置已更新: %s",
+            LOG,
+            ", ".join(f"{k}={v}" for k, v in updates.items()),
+        )
+        return {"saved": sorted(updates.keys()), "count": len(updates)}
 
     async def _test_decision_provider_ui(self) -> dict[str, Any]:
         """WebUI 判断模型连通性测试：走一遍真实判定问题转换。"""
