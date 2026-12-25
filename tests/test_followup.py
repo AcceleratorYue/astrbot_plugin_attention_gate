@@ -1,0 +1,518 @@
+"""续聊退避窗口（followup）：纯函数、状态机与宿主集成测试。"""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from astrbot.core.platform.platform_metadata import PlatformMetadata  # noqa: E402
+
+import followup as fu  # noqa: E402
+from main import AttentionGatePlugin  # noqa: E402
+
+
+def _rec(mid: str, content: str, sender: str = "群友A", sid: str = "111", kind: str = "none") -> dict:
+    return {
+        "message_id": mid,
+        "sender_id": sid,
+        "sender_name": sender,
+        "content": content,
+        "time": "12-25 19:00",
+        "ts": 1700000000.0,
+        "presence": {"kind": kind},
+    }
+
+
+class FollowUpFunctionTests(unittest.TestCase):
+    def test_parse_backoff_variants(self) -> None:
+        self.assertEqual(fu.parse_backoff([30, 60, 90]), [30.0, 60.0, 90.0])
+        self.assertEqual(fu.parse_backoff("20,40,80"), [20.0, 40.0, 80.0])
+        self.assertEqual(fu.parse_backoff("10，20 30"), [10.0, 20.0, 30.0])
+        self.assertEqual(fu.parse_backoff([]), list(fu.DEFAULT_BACKOFF))
+        self.assertEqual(fu.parse_backoff(["bad", -5]), list(fu.DEFAULT_BACKOFF))
+        self.assertEqual(fu.parse_backoff(None), list(fu.DEFAULT_BACKOFF))
+
+    def test_parse_judge_decision_json_and_fails_silent(self) -> None:
+        self.assertTrue(
+            fu.parse_judge_decision('{"should_reply": true, "reason": "接梗"}')["should_reply"]
+        )
+        self.assertTrue(
+            fu.parse_judge_decision('```json\n{"reply": "true"}\n```')["should_reply"]
+        )
+        self.assertTrue(
+            fu.parse_judge_decision('说明：\n{"should_reply": true, "reason": "ok"}')["should_reply"]
+        )
+        self.assertFalse(
+            fu.parse_judge_decision('{"should_reply": false, "reason": "在聊别的"}')["should_reply"]
+        )
+        for bad in ("", None, "{broken json", "我觉得可以接", "YES 接吧", "[1,2]", '{"should_reply": 123}'):
+            self.assertFalse(fu.parse_judge_decision(bad)["should_reply"], bad)
+        self.assertFalse(fu.parse_judge_decision("SKIP")["should_reply"])
+
+    def test_format_batch_lines_preserves_relations_and_truncates(self) -> None:
+        batch = [
+            _rec("m1", "[引用: 123]@123456789 你说的是这个吗", "小明", "222", "quote_same"),
+            _rec("m2", "x" * 500, "小红", "333"),
+        ]
+        text, kept = fu.format_batch_lines(batch)
+        self.assertIn("小明", text)
+        self.assertIn("[引用:", text)
+        self.assertIn("m1", text)
+        self.assertEqual(len(kept), 2)
+        self.assertLess(len(text), 600)
+
+    def test_prompts_contain_bot_text_and_names(self) -> None:
+        sysp, usr = fu.build_judge_prompts(
+            bot_names=["星澜", "澜澜"], bot_text="这么问反倒更可疑了", batch_text="[19:00 维C] 我又不是人工智能"
+        )
+        self.assertIn("星澜", sysp)
+        self.assertTrue("克制" in sysp or "fail" in sysp.lower())
+        self.assertIn("这么问反倒更可疑了", usr)
+        self.assertIn("我又不是人工智能", usr)
+        rp = fu.build_followup_reply_prompt("这么问反倒更可疑了", "[19:00 维C] 我又不是人工智能", "接梗")
+        self.assertIn("接着你刚才的话", rp)
+        self.assertIn("keep_silent", rp)
+
+
+class FakeClock:
+    def __init__(self) -> None:
+        self.t = 1700000000.0
+        self.sleeps: list[float] = []
+        self.on_sleep = None
+
+    def now(self) -> float:
+        return self.t
+
+    async def sleep(self, seconds: float) -> None:
+        self.t += seconds
+        self.sleeps.append(seconds)
+        if self.on_sleep is not None:
+            await self.on_sleep(seconds, self.t)
+        await asyncio.sleep(0)
+
+
+class FollowUpManagerTests(unittest.IsolatedAsyncioTestCase):
+    def _make_manager(
+        self,
+        config: dict | None = None,
+        judge_results: list[dict] | None = None,
+        send_immediately: bool = True,
+        quiet: bool = False,
+    ):
+        cfg_values = {"followup_backoff_seconds": [30, 60, 90], "followup_judge_timeout_seconds": 15}
+        cfg_values.update(config or {})
+        clock = FakeClock()
+        judge_calls: list[tuple[str, list[str]]] = []
+        reply_calls: list[tuple[str, str]] = []
+        results = list(judge_results if judge_results is not None else [])
+        log_events: list[dict] = []
+
+        async def judge_fn(group_id: str, bot_text: str, batch: list[dict]):
+            judge_calls.append((bot_text, [str(m["content"]) for m in batch]))
+            if results:
+                return results.pop(0)
+            return {"should_reply": False, "reason": "default_no"}
+
+        holder: dict = {}
+
+        async def reply_fn(group_id, umo, prompt, token, source_event, stop_signal, target_record):
+            reply_calls.append((token, prompt))
+            if send_immediately:
+                mgr = holder["mgr"]
+                # 模拟原生 pipeline 发出消息后的 after_message_sent 回调
+                mgr.on_bot_sent(
+                    group_id,
+                    "好的，那我接着你说的聊～",
+                    ts=clock.now(),
+                    is_proactive=True,
+                    umo=umo,
+                    fu_token=token,
+                )
+
+        def cfg(key: str, default=None):
+            return cfg_values.get(key, default)
+
+        mgr = fu.FollowUpManager(
+            cfg=cfg,
+            judge_fn=judge_fn,
+            reply_fn=reply_fn,
+            quiet_fn=lambda gid: quiet,
+            log_fn=lambda gid, ev: log_events.append(ev),
+            sleep_func=clock.sleep,
+            now_func=clock.now,
+        )
+        holder["mgr"] = mgr
+        return mgr, clock, judge_calls, reply_calls, log_events
+
+    async def test_full_30_60_90_backoff_exhaustion_closes_window(self) -> None:
+        mgr, clock, judge_calls, reply_calls, logs = self._make_manager(
+            judge_results=[
+                {"should_reply": False, "reason": "第1档不接"},
+                {"should_reply": False, "reason": "第2档不接"},
+                {"should_reply": False, "reason": "第3档不接"},
+            ]
+        )
+        mgr.on_bot_sent("g1", "这么问反倒更可疑了", ts=clock.now(), is_proactive=True, umo="napcat:GroupMessage:g1")
+        self.assertTrue(mgr.is_active("g1"))
+
+        seg = [0]
+
+        async def feed(secs, t):
+            seg[0] += 1
+            mgr.on_user_message("g1", _rec(f"m{seg[0]}", f"接话第{seg[0]}档", "维C", "888"))
+
+        clock.on_sleep = feed
+        # 运行至任务自然结束
+        task = mgr.session("g1")["task"]
+        await asyncio.wait_for(task, timeout=5)
+        self.assertEqual(clock.sleeps, [30.0, 60.0, 90.0])
+        self.assertEqual(len(judge_calls), 3)
+        self.assertEqual(judge_calls[0][1], ["接话第1档"])
+        self.assertEqual(judge_calls[1][1], ["接话第2档"])
+        self.assertEqual(judge_calls[2][1], ["接话第3档"])
+        self.assertEqual(reply_calls, [])
+        self.assertFalse(mgr.is_active("g1"))
+
+    async def test_empty_segments_skip_judge_and_only_nonempty_judged(self) -> None:
+        mgr, clock, judge_calls, reply_calls, logs = self._make_manager(
+            judge_results=[{"should_reply": False, "reason": "不接"}]
+        )
+        mgr.on_bot_sent("g1", "机器人发言", ts=clock.now(), is_proactive=True, umo="u")
+        seg = [0]
+
+        async def feed(secs, t):
+            seg[0] += 1
+            # 只在第 2 档（60s）放消息；第 1 档 30s、第 3 档 90s 为空
+            if seg[0] == 2:
+                mgr.on_user_message("g1", _rec("m1", "60秒内的接话", "群友", "123"))
+
+        clock.on_sleep = feed
+        await asyncio.wait_for(mgr.session("g1")["task"], timeout=5)
+        self.assertEqual(len(judge_calls), 1)
+        self.assertEqual(judge_calls[0][1], ["60秒内的接话"])
+
+    async def test_yes_judgment_sends_via_reply_fn_and_restarts_chain(self) -> None:
+        mgr, clock, judge_calls, reply_calls, logs = self._make_manager(
+            judge_results=[
+                {"should_reply": True, "reason": "明显接梗"},
+                {"should_reply": False, "reason": "后续不接"},
+                {"should_reply": False, "reason": "后续不接"},
+                {"should_reply": False, "reason": "后续不接"},
+            ]
+        )
+        mgr.on_bot_sent("g1", "我又不是人工智能", ts=clock.now(), is_proactive=True, umo="u")
+        step = [0]
+
+        async def feed(secs, t):
+            step[0] += 1
+            # 第 1 次（首轮30s）和第 4 次（重开链后30s）放消息
+            if step[0] in (1, 2):
+                mgr.on_user_message("g1", _rec(f"m{step[0]}", f"接话{step[0]}"))
+
+        clock.on_sleep = feed
+        await asyncio.wait_for(mgr.session("g1")["task"], timeout=5)
+        self.assertEqual(len(reply_calls), 1)
+        self.assertIn("我又不是人工智能", reply_calls[0][1])
+        self.assertIn("接话1", reply_calls[0][1])
+        # 重开链后新的第一个 30 秒段落（step 2）接住了「接话2」，随后又跑 60s、90s 直至耗尽
+        self.assertEqual(clock.sleeps, [30.0, 30.0, 60.0, 90.0])
+        self.assertEqual(judge_calls[0][1], ["接话1"])
+        self.assertEqual(judge_calls[1][1], ["接话2"])
+        self.assertFalse(mgr.is_active("g1"))
+
+    async def test_max_chain_rounds_stops_after_limit(self) -> None:
+        mgr, clock, judge_calls, reply_calls, logs = self._make_manager(
+            config={"followup_max_chain_rounds": 2},
+            judge_results=[{"should_reply": True, "reason": "继续聊"}] * 5,
+        )
+        mgr.on_bot_sent("g1", "开场", ts=clock.now(), is_proactive=True, umo="u")
+
+        async def feed(secs, t):
+            mgr.on_user_message("g1", _rec("m", "继续接话"))
+
+        clock.on_sleep = feed
+        await asyncio.wait_for(mgr.session("g1")["task"], timeout=5)
+        # 最多自动跟进 2 轮
+        self.assertEqual(len(reply_calls), 2)
+        self.assertFalse(mgr.is_active("g1"))
+        self.assertTrue(any(ev.get("event") == "chain_limit" for ev in logs))
+
+    async def test_max_chain_seconds_cap(self) -> None:
+        mgr, clock, judge_calls, reply_calls, logs = self._make_manager(
+            config={"followup_max_chain_seconds": 90},  # 下限被钳到 60，90 合法
+        )
+        # 覆盖为合法但很短的总时长上限（>=60）
+        mgr.max_chain_seconds = lambda: 65.0
+        mgr.max_rounds = lambda: 10
+        mgr._judge_fn = lambda *a: asyncio.sleep(0, result={"should_reply": True, "reason": "yes"})
+
+        # 每次回复模拟 20 秒生成耗时 -> 首轮 30s 回复后深度 1，下一轮回合 sleep 30s 后链已超 65s，在发送前拦截
+        async def slow_reply(group_id, umo, prompt, token, source_event, stop_signal, target_record):
+            clock.t += 20.0
+            mgr.on_bot_sent(group_id, "跟进回复", ts=clock.now(), is_proactive=True, umo=umo, fu_token=token)
+
+        mgr._reply_fn = slow_reply
+        mgr.on_bot_sent("g1", "开场", ts=clock.now(), is_proactive=True, umo="u")
+        await asyncio.wait_for(mgr.session("g1")["task"], timeout=5)
+        self.assertFalse(mgr.is_active("g1"))
+
+    async def test_direct_bot_message_cancels_window_immediately(self) -> None:
+        mgr, clock, judge_calls, reply_calls, logs = self._make_manager()
+        mgr.on_bot_sent("g1", "开场", ts=clock.now(), is_proactive=True, umo="u")
+
+        async def direct_in_segment(secs, t):
+            if secs == 30.0:
+                mgr.on_user_message("g1", _rec("d1", "@星澜 在吗"), is_direct=True)
+
+        clock.on_sleep = direct_in_segment
+        task = mgr.session("g1")["task"]
+        await asyncio.sleep(0.05)
+        self.assertTrue(task.cancelled() or task.done())
+        self.assertFalse(mgr.is_active("g1"))
+        self.assertEqual(judge_calls, [])
+        self.assertEqual(reply_calls, [])
+
+    async def test_excluded_bot_and_at_one_messages_not_in_batch(self) -> None:
+        mgr, clock, judge_calls, reply_calls, logs = self._make_manager()
+        mgr.on_bot_sent("g1", "开场", ts=clock.now(), is_proactive=True, umo="u")
+
+        async def feed(secs, t):
+            mgr.on_user_message("g1", _rec("b1", "别的机器人发言", "Bot2", "999"), excluded=True)
+            mgr.on_user_message("g1", _rec("a1", "@某人", "张三", "888"), excluded=True)
+            mgr.on_user_message("g1", _rec("u1", "有效接话", "维C", "777"), excluded=False)
+
+        clock.on_sleep = feed
+        await asyncio.wait_for(mgr.session("g1")["task"], timeout=5)
+        self.assertEqual(len(judge_calls), 3)
+        self.assertTrue(all(b == ["有效接话"] for _, b in judge_calls))
+
+    async def test_after_main_reply_switch_and_proactive(self) -> None:
+        mgr, clock, judge_calls, reply_calls, logs = self._make_manager(
+            config={"followup_after_main_reply": False}
+        )
+        mgr.on_bot_sent("g1", "主线回复", ts=clock.now(), is_proactive=False, umo="u")
+        await asyncio.sleep(0)
+        self.assertFalse(mgr.is_active("g1"))
+        mgr.on_bot_sent("g1", "主动回复", ts=clock.now(), is_proactive=True, umo="u")
+        self.assertTrue(mgr.is_active("g1"))
+        await mgr.shutdown()
+
+        mgr2, clock2, *_ = self._make_manager(config={"followup_after_main_reply": True})
+        mgr2.on_bot_sent("g2", "主线回复", ts=clock2.now(), is_proactive=False, umo="u")
+        self.assertTrue(mgr2.is_active("g2"))
+        await mgr2.shutdown()
+
+    async def test_keep_silent_or_no_send_advances_to_next_backoff(self) -> None:
+        mgr, clock, judge_calls, reply_calls, logs = self._make_manager(send_immediately=False)
+        mgr.reply_timeout = lambda: 0.02  # 模拟超时未发出
+        mgr._judge_fn = lambda *a: asyncio.sleep(0, result={"should_reply": True, "reason": "yes"})
+
+        async def feed(secs, t):
+            mgr.on_user_message("g1", _rec("m", "接话"))
+
+        clock.on_sleep = feed
+        mgr.on_bot_sent("g1", "开场", ts=clock.now(), is_proactive=True, umo="u")
+        await asyncio.wait_for(mgr.session("g1")["task"], timeout=5)
+        # 3 档每次都判 yes，但每次都没发出来 -> 3 次 reply 尝试后关闭窗口
+        self.assertEqual(len(reply_calls), 3)
+        self.assertFalse(mgr.is_active("g1"))
+
+    async def test_quiet_hours_prevents_opening_and_closes_active(self) -> None:
+        mgr, clock, judge_calls, reply_calls, logs = self._make_manager(quiet=True)
+        mgr.on_bot_sent("g1", "开场", ts=clock.now(), is_proactive=True, umo="u")
+        self.assertFalse(mgr.is_active("g1"))
+        await mgr.shutdown()
+
+    async def test_judge_exception_is_fail_silent(self) -> None:
+        mgr, clock, judge_calls, reply_calls, logs = self._make_manager()
+
+        async def boom(*args):
+            raise RuntimeError("boom")
+
+        mgr._judge_fn = boom
+
+        async def feed(secs, t):
+            mgr.on_user_message("g1", _rec("m", "接话"))
+
+        clock.on_sleep = feed
+        mgr.on_bot_sent("g1", "开场", ts=clock.now(), is_proactive=True, umo="u")
+        await asyncio.wait_for(mgr.session("g1")["task"], timeout=5)
+        self.assertEqual(reply_calls, [])
+        self.assertFalse(mgr.is_active("g1"))
+
+
+class FollowUpPluginIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    def _plugin(self, cfg_values: dict | None = None) -> AttentionGatePlugin:
+        p = object.__new__(AttentionGatePlugin)
+        values = {
+            "bot_names": ["星澜", "澜澜"],
+            "followup_judge_provider_id": "starryapi_glm/glm-5.3-flash",
+            "followup_judge_timeout_seconds": 5.0,
+            "gate_mode": "enforce",
+            "proactive_reply_mode": "auto",
+        }
+        values.update(cfg_values or {})
+        p.config = SimpleNamespace(get=lambda k, d=None: values.get(k, d))
+        p._ledger_records: list[dict] = []
+        p._ledger = lambda rec: p._ledger_records.append(rec)  # type: ignore[assignment]
+        p._states = {}
+        p._data_dir = None
+
+        class FakeQueue:
+            def __init__(self):
+                self.items = []
+
+            async def put(self, item):
+                self.items.append(item)
+
+        queue = FakeQueue()
+        meta = PlatformMetadata(name="napcat", description="napcat", id="napcat", default_config_tmpl="")
+
+        class FakeContext:
+            def __init__(self):
+                self.queue = queue
+                self.llm_calls = []
+
+            def get_provider_by_id(self, pid):
+                return SimpleNamespace(id=pid)
+
+            def get_platform_inst(self, pid):
+                return SimpleNamespace(meta=lambda: meta)
+
+            def get_event_queue(self):
+                return queue
+
+            async def llm_generate(self, **kwargs):
+                self.llm_calls.append(kwargs)
+                return SimpleNamespace(completion_text='{"should_reply": true, "reason": "接梗"}')
+
+        p.context = FakeContext()
+        return p
+
+    async def test_plugin_followup_judge_success_and_ledger(self) -> None:
+        p = self._plugin()
+        decision = await p._followup_judge("123", "刚才说的话", [_rec("m1", "接话内容")])
+        self.assertTrue(decision["should_reply"])
+        self.assertEqual(decision["reason"], "接梗")
+        call = p.context.llm_calls[0]
+        self.assertEqual(call["chat_provider_id"], "starryapi_glm/glm-5.3-flash")
+        self.assertEqual(call["fallback_provider_ids"], [])
+        self.assertIsNone(call["tools"])
+        self.assertEqual(len(p._ledger_records), 1)
+        rec = p._ledger_records[0]
+        self.assertEqual(rec["reason"], "followup_judge_yes")
+        self.assertFalse(rec["reason"].startswith("semantic:"))
+        self.assertEqual(rec["action"], "followup_judge")
+
+    async def test_plugin_followup_judge_fail_silent_on_error_and_bad_json(self) -> None:
+        p = self._plugin()
+
+        async def bad_json(**kwargs):
+            return SimpleNamespace(completion_text="我觉得还是回复一下吧哈哈哈")
+
+        p.context.llm_generate = bad_json  # type: ignore[assignment]
+        d = await p._followup_judge("123", "话", [_rec("m", "嗯")])
+        self.assertFalse(d["should_reply"])
+
+        async def boom(**kwargs):
+            raise TimeoutError("slow")
+
+        p.context.llm_generate = boom  # type: ignore[assignment]
+        d2 = await p._followup_judge("123", "话", [_rec("m", "嗯")])
+        self.assertFalse(d2["should_reply"])
+        self.assertEqual(p._ledger_records[-1]["reason"], "followup_judge_error")
+
+    async def test_plugin_followup_reply_builds_plugin_wakeup_event(self) -> None:
+        p = self._plugin({"proactive_reply_mode": "quote"})
+        target = _rec("m9", "接话", "维C", "777")
+        await p._followup_reply("123", "napcat:GroupMessage:123", "跟进 prompt", "tok123", None, None, target)
+        self.assertEqual(len(p.context.queue.items), 1)
+        ev = p.context.queue.items[0]
+        self.assertEqual(getattr(ev, "event_kind", ""), "agent_wakeup")
+        self.assertEqual(getattr(ev, "source", ""), "plugin")
+        self.assertEqual(ev.get_group_id(), "123")
+        self.assertEqual(ev.get_extra(fu.FOLLOWUP_WAKEUP_EXTRA), "tok123")
+        self.assertTrue(ev.get_extra("_send_gate_internal"))
+        self.assertTrue(ev.get_extra("attention_gate_triggered"))
+        # quote 模式下带强制引用目标与提及 extra
+        self.assertEqual(ev.get_extra("attention_quote_target"), "m9")
+        self.assertIsNotNone(ev.get_extra("attention_proactive_mention"))
+
+    async def test_on_group_message_skips_wakeup_events_and_pauses_judge_in_window(self) -> None:
+        p = self._plugin({"enabled_groups": [], "cooldown_seconds": 360})
+        p._group_allowed = lambda gid: True  # type: ignore[assignment]
+        p._trace_gate_mode_migration = lambda: None  # type: ignore[assignment]
+        p._warned_no_key = False
+
+        called_prefilter = []
+
+        async def fake_prefilter(gid, rec):
+            called_prefilter.append(1)
+            return False, "should_not_reach"
+
+        p._prefilter = fake_prefilter  # type: ignore[assignment]
+
+        # 1) wakeup 事件直接跳过
+        w_ev = SimpleNamespace(
+            event_kind="agent_wakeup",
+            get_extra=lambda k, d=None: None,
+            is_stopped=lambda: False,
+            is_private_chat=lambda: False,
+            get_group_id=lambda: "123",
+        )
+        [x async for x in p.on_group_message(w_ev)]  # type: ignore[arg-type]
+
+        # 2) 开启续聊窗口后普通群消息只进缓存、不走旧预筛/Jev
+        mgr = p._followup_manager()
+        mgr.on_bot_sent("123", "机器人刚说的", ts=time.time(), is_proactive=True, umo="napcat:GroupMessage:123")
+
+        class Ev:
+            message_str = "不至于吧"
+            message_obj = SimpleNamespace(message_id="u10", raw_message={"message_id": "u10"})
+            extras: dict = {}
+
+            def get_extra(self, k, d=None):
+                return self.extras.get(k, d)
+
+            def set_extra(self, k, v):
+                self.extras[k] = v
+
+            def is_stopped(self):
+                return False
+
+            def is_private_chat(self):
+                return False
+
+            def get_group_id(self):
+                return "123"
+
+            def get_self_id(self):
+                return "3909610392"
+
+            def get_sender_id(self):
+                return "555"
+
+            def get_sender_name(self):
+                return "群友"
+
+            def get_messages(self):
+                return []
+
+        out = [x async for x in p.on_group_message(Ev())]  # type: ignore[arg-type]
+        self.assertEqual(out, [])
+        self.assertEqual(called_prefilter, [])
+        sess = mgr.session("123")
+        self.assertTrue(sess is not None and len(sess["buffer"]) == 1)
+        self.assertEqual(sess["buffer"][0]["content"], "不至于吧")
+        await mgr.shutdown()
+
+
+if __name__ == "__main__":
+    unittest.main()

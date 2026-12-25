@@ -2,7 +2,7 @@
 
 项目仓库：<https://github.com/AcceleratorYue/astrbot_plugin_attention_gate>
 
-AstrBot 的消息发送门控插件（v0.12.2）。它把“要不要主动接话”“什么时候真正发送”“发送前是否仍然成立”拆成三层，并可选记录完整判定链路。
+AstrBot 的消息发送门控插件（v0.12.3）。它把“要不要主动接话”“什么时候真正发送”“发送前是否仍然成立”拆成三层，并可选记录完整判定链路。
 
 ```text
 主动判定层（v0.10 语义策略）：
@@ -89,6 +89,31 @@ AstrBot 4.30 重写了原生 follow-up 的实现：
 - **候选失败关闭**：主动候选没有 root 票据、决策器缺失或决策失败时拦截，绝不在未决策的情况下放行。
 - **冷却回滚**：候选被拒绝、超时、取消、重复拦截或提交失败时，恢复到进入候选前的冷却值。
 - **重复保护**：原请求释放后立即关闭 lane；同一发送者的主动候选不会在窗口内二次发送。
+
+### 续聊退避窗口（follow-up window）
+
+模型在群里实际发出回复后，开启一个退避缓存窗口来承接「不@不引用、顺着刚才的话往下接」的消息。这条链路**不走 Jev、不受旧 `cooldown_seconds` / 候选池 / 预筛限制**，用聊天模型做语境判别。
+
+工作流程：
+
+1. **开启时机**：插件发出主动回复，或（默认开启 `followup_after_main_reply`）主线 LLM 回复后；
+2. **退避收集**：按 `followup_backoff_seconds`（默认 `[30, 60, 90]`）依次等待互不重叠的时间段；每档结束时把这一小段时间内的新消息整合成一块（保留时间与 `[引用...]`、`[At:...]` 对象关系，附上机器人上一句话）交给 `followup_judge_provider_id`（默认 `glm-5.3-flash`）判别；空窗口直接跳过不调模型；
+3. **判不接**：进入下一档退避；全部档位都不接 → 关闭窗口；
+4. **判值得接**：通过官方 `AgentWakeupEvent(source="plugin")` 走原生 AstrBot pipeline 生成并发送回复（人格、记忆、分段、keep_silent 等照常生效）；真正发出后（`after_message_sent`）重开一轮新退避链；模型调 `keep_silent` 或超时未发出则当本档未接上、继续下一档；
+5. **安全护栏**：判别超时/异常/无法解析一律 fail-silent（不接）；窗口期间有人 @/引用/喊唤醒词找机器人立即取消窗口让位主线；窗口激活期间暂停该群旧 Jev 主动插话判定；连续自动跟进受 `followup_max_chain_rounds`（默认 4）与 `followup_max_chain_seconds`（默认 900 秒）封顶。
+
+| 字段 | 含义 |
+|---|---|
+| `followup_enabled` | 启用续聊退避窗口，默认 `true` |
+| `followup_after_main_reply` | 主线回复后是否也开启，默认 `true`（覆盖全聊天环境）；设 `false` 则仅主动回复后开启 |
+| `followup_backoff_seconds` | 退避梯度（秒），默认 `[30, 60, 90]` |
+| `followup_max_chain_rounds` / `followup_max_chain_seconds` | 连续自动跟进最大轮数（默认 4）/ 最长总时长（默认 900 秒） |
+| `followup_judge_provider_id` / `followup_judge_timeout_seconds` | 第 1 段判别模型（默认 `starryapi_glm/glm-5.3-flash`）与超时（默认 15 秒） |
+| `followup_reply_timeout_seconds` | 等待实际回复发出的超时（默认 120 秒） |
+| `followup_respect_quiet_hours` | 遵守 quiet_hours 静默时段，默认 `true` |
+| `followup_ignore_uids` | 额外不进续聊缓存的 QQ 号（默认空，**不会改动 `other_bot_ids`**） |
+
+判别过程会写入 `decisions_*.jsonl`（`reason` 为 `followup_judge_yes` / `followup_judge_no` / `followup_judge_error`，带 `followup` 详情字段，不影响原有 Jev 统计口径）。
 
 ### 本地二筛（调用判断模型前的轻量闸门，默认关闭）
 

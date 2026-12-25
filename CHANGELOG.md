@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.12.3 (2026-12-25)
+新增续聊退避窗口（follow-up window）：主动回复后整合后续非@非引用消息，交给轻量聊天模型判别续聊价值并经原生 pipeline 回复。
+
+### 背景
+此前主动回复发出后有 360 秒冷却与密度上限，群友不带 @/引用 顺着接话时 97% 以上在到达 Jev 前被冷却或候选池吞掉；同时 Jev 不擅长判断「是否在接机器人的话」（continuation 通道受本地布尔条件限制近乎失效，非目标用户时 `is_continuation` 完全不被读取）。
+
+### 改动
+- 新增 `followup.py`：按群独立的退避缓存窗口状态机。机器人在群里实际发出回复后开启窗口，按 `followup_backoff_seconds`（默认 30/60/90 秒，互不重叠）逐段收集新消息并整合（保留时间与引用/@ 标记，附机器人上一句话）；空段跳过不调模型，判不接滑入下一档，全部不接关闭窗口；
+- **两段式**：第 1 段用 `context.llm_generate` 调 `followup_judge_provider_id`（默认 `starryapi_glm/glm-5.3-flash`，关闭 fallback 链）做轻量判别（fail-silent：超时/异常/无法解析一律不接）；判值得接才进入第 2 段——用官方 `AgentWakeupEvent(source="plugin")` 走原生 AstrBot pipeline 生成并发送回复（人格、记忆、`keep_silent`、标签处理等原生生效），并在 `after_message_sent` 确认实际发出后重开新一轮退避链；
+- **防循环与让位**：连续自动跟进受 `followup_max_chain_rounds`（默认 4）与 `followup_max_chain_seconds`（默认 900）封顶；窗口期间有人 @/引用/喊唤醒词立即取消窗口让位主线；窗口激活期间暂停旧 Jev 主动插话判定与候选池，`on_group_message` / `on_send_gate_group_message` 忽略 wakeup 事件；
+- **开关与过滤**：`followup_after_main_reply`（默认 `true` 覆盖主线回复后的接话，可关掉仅限主动回复）；过滤现有 `other_bot_ids` 与可选 `followup_ignore_uids`（默认空，不改动 `other_bot_ids`），遵守 `followup_respect_quiet_hours`；`after_message_sent` 现也同步主线 LLM 回复到缓冲与 `last_bot_reply`；
+- 判别过程记入 `_ledger`（`reason` 为 `followup_judge_yes/no/error`），不影响原有 `semantic:` 统计；
+- 新增 19 个测试：退避解析、判别输出严格解析与 fail-silent、批次格式化、30/60/90 全退避关闭、空段跳过、判 YES 重开链、最大轮数与总时长封顶、@ 让位取消、屏蔽过滤、keep_silent/未发出续接下一档、静默时段、异常 fail-silent、宿主 LLM 调用与台账、原生唤醒事件构造、旧主动判定让位与 wakeup 忽略。
+
+### 测试
+377 个单元测试通过（新增 19 项），ruff 通过。
+
 ## 0.12.2 (2026-12-17)
 新增调用判断模型前的本地二筛（local gate）：用本地逻辑回归先预测「值不值得送判断模型」，减少无效判定调用。
 

@@ -484,6 +484,70 @@
     "default": "local_gate_model.json",
     "hint": "相对插件数据目录或绝对路径；文件缺失/损坏/特征不匹配时自动按未启用处理（fail-open）。训练脚本：tools/train_local_gate.py"
   },
+  "followup_enabled": {
+    "description": "【续聊窗口】启用主动回复后的退避缓存窗口",
+    "type": "bool",
+    "default": true,
+    "hint": "开启后，模型实际发出回复会开启退避窗口（默认 30/60/90 秒）整合后续消息交给聊天模型判别是否续聊，绕过旧冷却与候选池"
+  },
+  "followup_after_main_reply": {
+    "description": "【续聊窗口】主线回复后也开启续聊窗口",
+    "type": "bool",
+    "default": true,
+    "hint": "开启=覆盖全聊天环境（别人@/喊名字后她回复，后续非@接话也进续聊窗口）；关闭=只在主动回复机制发出消息后开启"
+  },
+  "followup_backoff_seconds": {
+    "description": "【续聊窗口】退避时间梯度（秒）",
+    "type": "list",
+    "default": [
+      30,
+      60,
+      90
+    ],
+    "hint": "互不重叠的收集时间段，如 [30,60,90] 依次等 30 秒、60 秒、90 秒；每档结束整合该段新消息判别一次，全不接则关闭窗口"
+  },
+  "followup_max_chain_rounds": {
+    "description": "【续聊窗口】最大连续自动跟进轮数",
+    "type": "int",
+    "default": 4,
+    "hint": "未经 @/引用触发的连续自动跟进最多连跟几轮，到顶自然闭嘴，防止无限接话（默认 4）"
+  },
+  "followup_max_chain_seconds": {
+    "description": "【续聊窗口】连续自动跟进最长总时长（秒）",
+    "type": "int",
+    "default": 900,
+    "hint": "同一场自动跟进会话的时间封顶，默认 900 秒（15 分钟）"
+  },
+  "followup_judge_provider_id": {
+    "description": "【续聊窗口】续聊判别聊天模型 Provider ID",
+    "type": "string",
+    "default": "starryapi_glm/glm-5.3-flash",
+    "hint": "第 1 段判别「是否有续聊价值」用的聊天模型（非 Jev）；留空回退当前主聊模型"
+  },
+  "followup_judge_timeout_seconds": {
+    "description": "【续聊窗口】续聊判别超时（秒）",
+    "type": "float",
+    "default": 15.0,
+    "hint": "超时或异常一律视为不接（fail-silent）"
+  },
+  "followup_reply_timeout_seconds": {
+    "description": "【续聊窗口】等待实际回复发出的超时（秒）",
+    "type": "float",
+    "default": 120.0,
+    "hint": "判值得接后触发原生 pipeline；若模型调用 keep_silent 或超时未发出消息，本档视为未接上并进入下一档退避"
+  },
+  "followup_respect_quiet_hours": {
+    "description": "【续聊窗口】遵守 quiet_hours 静默时段",
+    "type": "bool",
+    "default": true,
+    "hint": "静默时段内不开启/终止续聊窗口"
+  },
+  "followup_ignore_uids": {
+    "description": "【续聊窗口】额外不进缓存的 QQ 号",
+    "type": "list",
+    "default": [],
+    "hint": "默认留空；不改动现有 other_bot_ids，只在这里按你意愿追加要排除的 QQ 号（仍会出现在普通对话上下文中，只是不触发续聊判别）"
+  },
   "embedding_provider_id": {
     "description": "【预筛】Embedding Provider ID",
     "type": "string",

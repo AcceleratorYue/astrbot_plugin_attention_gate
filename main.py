@@ -118,6 +118,7 @@ class _HabitatBridge:
         self.ready = False
 
 try:  # 包内加载
+    from . import followup as followup_mod
     from . import local_gate
     from .decision import (
         ACTION_REPLY,
@@ -148,6 +149,7 @@ try:  # 包内加载
     from .send_gate.onnx_rhythm import OnnxRhythm
     from .vision import VisionObserver
 except ImportError:  # 兼容测试直接 import main 的场景
+    import followup as followup_mod  # type: ignore[no-redef]
     import local_gate  # type: ignore[no-redef]
     from decision import (  # type: ignore[no-redef]
         ACTION_REPLY,
@@ -182,7 +184,7 @@ except ImportError:  # 兼容测试直接 import main 的场景
 decide_answers = decide_legacy
 
 PLUGIN_NAME = "astrbot_plugin_attention_gate"
-VERSION = "0.12.2"
+VERSION = "0.12.3"
 LOG = f"[{PLUGIN_NAME}]"
 
 DEFAULT_JEV_URL = "https://api.typesafe.ai/v1"
@@ -768,6 +770,13 @@ class AttentionGatePlugin(Star):
 
     async def terminate(self) -> None:
         """插件停用/重载时取消后台预热任务。"""
+        manager = getattr(self, "_followup", None)
+        if manager is not None:
+            try:
+                await manager.shutdown()
+            except Exception:  # noqa: BLE001
+                pass
+            self._followup = None
         store = getattr(self, "_trace_store", None)
         if store is not None:
             try:
@@ -2311,6 +2320,238 @@ class AttentionGatePlugin(Star):
         }
         return info, signals
 
+    # ------------------------------------------------------------------
+    # 续聊退避窗口（followup）
+    # ------------------------------------------------------------------
+
+    def _followup_manager(self) -> Any:
+        mgr = getattr(self, "_followup", None)
+        if mgr is None:
+            mgr = followup_mod.FollowUpManager(
+                cfg=self._cfg,
+                judge_fn=self._followup_judge,
+                reply_fn=self._followup_reply,
+                quiet_fn=self._followup_is_quiet,
+                log_fn=self._followup_log,
+            )
+            self._followup = mgr
+        return mgr
+
+    def _followup_session_active(self, group_id: str) -> bool:
+        mgr = getattr(self, "_followup", None)
+        if mgr is None or not mgr.enabled():
+            return False
+        return mgr.is_active(group_id)
+
+    def _followup_is_quiet(self, group_id: str) -> bool:
+        """尽力查询 quiet_hours；查不到时交由 pipeline 自身的 quiet_hours 把关。"""
+
+        ctx = getattr(self, "context", None)
+        getter = getattr(ctx, "get_registered_star", None) if ctx is not None else None
+        if not callable(getter):
+            return False
+        try:
+            meta = getter("astrbot_plugin_quiet_hours")
+            inst = getattr(meta, "star_cls", None) if meta is not None else None
+            if inst is None and meta is not None and callable(getattr(meta, "_quiet_now", None)):
+                inst = meta
+            q_now = getattr(inst, "_quiet_now", None) if inst is not None else None
+            if callable(q_now):
+                state = q_now()
+                return bool(getattr(state, "active", False))
+        except Exception:  # noqa: BLE001
+            return False
+        return False
+
+    def _followup_log(self, group_id: str, payload: dict[str, Any]) -> None:
+        event_name = str(payload.get("event") or "")
+        fields = " ".join(f"{k}={v}" for k, v in payload.items() if k != "event")
+        if event_name in ("judge", "chain_limit", "followup_sent", "close_window"):
+            logger.info("%s 续聊窗口 %s: group=%s %s", LOG, event_name, group_id, fields)
+        else:
+            logger.debug("%s 续聊窗口 %s: group=%s %s", LOG, event_name, group_id, fields)
+
+    async def _followup_judge(
+        self, group_id: str, bot_text: str, batch: list[dict[str, Any]]
+    ) -> dict[str, Any]:
+        """第 1 段：轻量聊天模型判别缓存块是否有续聊价值（失败一律 fail-silent）。"""
+
+        provider_id = str(
+            self._cfg("followup_judge_provider_id", followup_mod.DEFAULT_PROVIDER_ID)
+            or ""
+        ).strip()
+        ctx = self.context
+        if provider_id and callable(getattr(ctx, "get_provider_by_id", None)):
+            try:
+                if ctx.get_provider_by_id(provider_id) is None:
+                    logger.debug(
+                        "%s 续聊判别 provider %s 不存在，回退当前主聊模型",
+                        LOG,
+                        provider_id,
+                    )
+                    provider_id = ""
+            except Exception:  # noqa: BLE001
+                pass
+        mgr = getattr(self, "_followup", None)
+        sess = mgr.session(group_id) if mgr is not None else None
+        umo = str((sess or {}).get("umo") or f"napcat:GroupMessage:{group_id}")
+        if not provider_id:
+            try:
+                provider_id = str(await ctx.get_current_chat_provider_id(umo) or "")
+            except Exception:  # noqa: BLE001
+                provider_id = ""
+
+        batch_text, kept = followup_mod.format_batch_lines(batch)
+        if not kept:
+            return {"should_reply": False, "reason": "empty_batch"}
+        if not provider_id:
+            return {"should_reply": False, "reason": "no_provider"}
+
+        system_prompt, user_prompt = followup_mod.build_judge_prompts(
+            bot_names=self._bot_names(), bot_text=bot_text, batch_text=batch_text
+        )
+        timeout = max(
+            1.0,
+            _as_float(self._cfg("followup_judge_timeout_seconds", 15.0), 15.0),
+        )
+        base_record = {
+            "ts": time.time(),
+            "group": group_id,
+            "sender": "followup",
+            "sender_id": "",
+            "message_id": "",
+            "content": f"[followup batch x{len(kept)}]",
+            "dry_run": self._gate_mode() != "enforce",
+            "mode": self._gate_mode(),
+            "action": "followup_judge",
+        }
+        try:
+            resp = await asyncio.wait_for(
+                ctx.llm_generate(
+                    chat_provider_id=provider_id,
+                    prompt=user_prompt,
+                    system_prompt=system_prompt,
+                    tools=None,
+                    fallback_provider_ids=[],
+                ),
+                timeout=timeout,
+            )
+        except Exception as exc:  # noqa: BLE001 - 含超时
+            record = dict(base_record)
+            record["reason"] = "followup_judge_error"
+            record["act"] = False
+            record["followup"] = {
+                "stage": "judge",
+                "batch_count": len(kept),
+                "provider_id": provider_id,
+                "error": type(exc).__name__,
+            }
+            self._ledger(record)
+            return {"should_reply": False, "reason": f"judge_error:{type(exc).__name__}"}
+
+        text = str(getattr(resp, "completion_text", "") or "")
+        decision = followup_mod.parse_judge_decision(text)
+        record = dict(base_record)
+        record["reason"] = (
+            "followup_judge_yes" if decision["should_reply"] else "followup_judge_no"
+        )
+        record["act"] = bool(decision["should_reply"])
+        record["followup"] = {
+            "stage": "judge",
+            "batch_count": len(kept),
+            "provider_id": provider_id,
+            "judge_reason": decision["reason"],
+            "raw_preview": text[:200],
+        }
+        self._ledger(record)
+        return decision
+
+    async def _followup_reply(
+        self,
+        group_id: str,
+        umo: str,
+        prompt: str,
+        token: str,
+        source_event: Any = None,
+        stop_signal: Any = None,
+        target_record: dict[str, Any] | None = None,
+    ) -> None:
+        """第 2 段：AgentWakeupEvent(source="plugin") 走原生 pipeline 生成并发送续聊。"""
+
+        from astrbot.core.platform.agent_wakeup_event import AgentWakeupEvent
+        from astrbot.core.platform.message_session import MessageSession
+
+        umo = (
+            str(umo or "").strip()
+            or str(getattr(source_event, "unified_msg_origin", "") or "")
+            or f"napcat:GroupMessage:{group_id}"
+        )
+        session = MessageSession.from_str(umo)
+        platform = self.context.get_platform_inst(session.platform_id)
+        if platform is None:
+            raise RuntimeError(f"找不到平台适配器: {session.platform_id}")
+
+        target_record = target_record or {}
+        event = AgentWakeupEvent(
+            context=self.context,
+            session=session,
+            platform_meta=platform.meta(),
+            prompt=prompt,
+            source="plugin",
+            source_id=followup_mod.FOLLOWUP_SOURCE_ID,
+            role="member",
+            source_event=source_event,
+        )
+        if stop_signal is not None:
+            event.set_extra("_background_stop_signal", stop_signal)
+        event.message_obj.group_id = str(group_id)
+        event.set_extra("_send_gate_internal", True)
+        event.set_extra(followup_mod.FOLLOWUP_WAKEUP_EXTRA, token)
+
+        target_message_id = str(target_record.get("message_id") or "")
+        trigger_payload = {
+            "plugin": PLUGIN_NAME,
+            "reason": "followup_reply",
+            "path": "followup",
+            "target_message_id": target_message_id,
+        }
+        event.set_extra(TRIGGER_MARK_EXTRA, trigger_payload)
+        event.set_extra("active_reply_triggered", trigger_payload)
+        if target_message_id:
+            event.set_extra(TRIGGER_TARGET_EXTRA, target_message_id)
+        mode = self._proactive_reply_mode()
+        if mode == "quote" and target_message_id:
+            event.set_extra(TRIGGER_QUOTE_EXTRA, target_message_id)
+        if mode in ("quote", "at") and target_record:
+            event.set_extra(
+                TRIGGER_MENTION_EXTRA,
+                {
+                    "mode": mode,
+                    "message_id": target_message_id,
+                    "sender_id": str(target_record.get("sender_id") or ""),
+                },
+            )
+        if mode == "auto" and target_record:
+            hint = self._auto_mention_hint(
+                self._state(group_id), target_record, group_id
+            )
+            full_text = event.message_str + "\n" + hint
+            event.message_str = full_text
+            event.message_obj.message_str = full_text
+            if event.message_obj.message and isinstance(
+                event.message_obj.message[0], Plain
+            ):
+                event.message_obj.message[0].text = full_text
+
+        await self.context.get_event_queue().put(event)
+        logger.info(
+            "%s 续聊跟进已投递原生管线: group=%s target=%s mode=%s",
+            LOG,
+            group_id,
+            target_message_id,
+            mode,
+        )
+
     def _bot_names(self) -> list[str]:
         raw = self._cfg("bot_names", None)
         names: list[str] = []
@@ -3191,6 +3432,11 @@ class AttentionGatePlugin(Star):
         self._trace_gate_mode_migration()
         if self._gate_mode() == "off":
             return
+        if getattr(event, "event_kind", "") == "agent_wakeup" or event.get_extra(
+            followup_mod.FOLLOWUP_WAKEUP_EXTRA
+        ):
+            # AgentWakeupEvent（含本插件续聊唤醒）不是群友发言，不进主动判定
+            return
         if event.is_stopped():
             # quiet_hours / 黑名单 / 其他前置插件已经拦停，不再判断。
             return
@@ -3215,23 +3461,42 @@ class AttentionGatePlugin(Star):
         if state.get("awaiting_reply") and sender_id != self_id:
             state["last_proactive_got_reply"] = True
             state["awaiting_reply"] = False
-        if self._direct_to_bot(event, self_id):
+        presence = self._presence(event, self_id)
+        record["presence"] = presence
+        direct = self._direct_to_bot(event, self_id)
+        other_bots = {str(x) for x in (self._cfg("other_bot_ids", []) or [])}
+        if self._bool("followup_enabled", True):
+            mgr = self._followup_manager()
+            excluded = (
+                sender_id in other_bots
+                or sender_id in mgr.ignore_uids()
+                or presence.get("kind") == "at_one"
+            )
+            mgr.on_user_message(
+                group_id,
+                record,
+                is_direct=direct,
+                excluded=excluded,
+                umo=str(getattr(event, "unified_msg_origin", "") or ""),
+                event=event,
+            )
+        if direct:
             # 明确对 Bot 说话：仍然进缓冲，正常回复交给 AstrBot 主线。
             self._append_buffer(group_id, record)
             return
 
-        other_bots = {str(x) for x in (self._cfg("other_bot_ids", []) or [])}
         if sender_id in other_bots:
             record["is_bot"] = True
             self._append_buffer(group_id, record)
             return
-        presence = self._presence(event, self_id)
-        record["presence"] = presence
         if self._should_skip_presence(presence):
             self._append_buffer(group_id, record)
             return
 
         self._append_buffer(group_id, record)
+        if self._followup_session_active(group_id):
+            # 续聊退避窗口接管期间暂停旧 Jev 主动插话判定（消息已进入缓冲与续聊缓存）
+            return
         pool_handle = self._candidate_pool_observe(state, record, group_id)
         if pool_handle is not None:
             # enforce：只有池选中的那条继续走判定，其余静默退出。
@@ -3702,10 +3967,17 @@ class AttentionGatePlugin(Star):
     async def on_after_message_sent(self, event: AstrMessageEvent) -> None:
         if not self._bool("enable", True) or event.is_private_chat():
             return
-        if not (
-            event.get_extra(TRIGGER_MARK_EXTRA)
-            or getattr(event, "__is_llm_reply", False)
-        ):
+        fu_token = str(event.get_extra(followup_mod.FOLLOWUP_WAKEUP_EXTRA) or "")
+        is_proactive = bool(event.get_extra(TRIGGER_MARK_EXTRA))
+        result = event.get_result()
+        is_llm = False
+        if result is not None:
+            checker = getattr(result, "is_llm_result", None)
+            try:
+                is_llm = bool(checker()) if callable(checker) else False
+            except Exception:  # noqa: BLE001
+                is_llm = False
+        if not (is_proactive or is_llm or fu_token or getattr(event, "__is_llm_reply", False)):
             return
         group_id = str(event.get_group_id() or "")
         if not group_id or not self._group_allowed(group_id):
@@ -3755,6 +4027,15 @@ class AttentionGatePlugin(Star):
         state["last_bot_at"] = time.time()
         state["last_bot_sender"] = str(
             event.get_sender_id() or state.get("last_dispatch_sender") or ""
+        )
+        self._followup_manager().on_bot_sent(
+            group_id,
+            text,
+            ts=time.time(),
+            is_proactive=is_proactive,
+            umo=str(getattr(event, "unified_msg_origin", "") or f"napcat:GroupMessage:{group_id}"),
+            event=event,
+            fu_token=fu_token,
         )
 
     def _expire_candidate_pending(self, state: dict[str, Any], now: float) -> None:
@@ -4120,6 +4401,8 @@ class AttentionGatePlugin(Star):
 
     @filter.event_message_type(filter.EventMessageType.GROUP_MESSAGE, priority=-1)
     async def on_send_gate_group_message(self, event: AstrMessageEvent) -> None:
+        if event.get_extra(followup_mod.FOLLOWUP_WAKEUP_EXTRA):
+            return
         await self._send_gate.observe_group_message(
             event, accept=self._send_gate_accept_group
         )
