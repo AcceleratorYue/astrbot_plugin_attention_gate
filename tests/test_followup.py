@@ -410,6 +410,7 @@ class FollowUpPluginIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rec["reason"], "followup_judge_yes")
         self.assertFalse(rec["reason"].startswith("semantic:"))
         self.assertEqual(rec["action"], "followup_judge")
+        self.assertIsInstance(rec.get("time"), str) and self.assertTrue(rec["time"])
 
     async def test_plugin_followup_judge_fail_silent_on_error_and_bad_json(self) -> None:
         p = self._plugin()

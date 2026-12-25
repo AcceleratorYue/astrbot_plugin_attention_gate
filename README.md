@@ -2,7 +2,7 @@
 
 项目仓库：<https://github.com/AcceleratorYue/astrbot_plugin_attention_gate>
 
-AstrBot 的消息发送门控插件（v0.12.3）。它把“要不要主动接话”“什么时候真正发送”“发送前是否仍然成立”拆成三层，并可选记录完整判定链路。
+AstrBot 的消息发送门控插件（v0.12.4）。它把“要不要主动接话”“什么时候真正发送”“发送前是否仍然成立”拆成三层，并可选记录完整判定链路。
 
 ```text
 主动判定层（v0.10 语义策略）：
@@ -108,7 +108,7 @@ AstrBot 4.30 重写了原生 follow-up 的实现：
 | `followup_after_main_reply` | 主线回复后是否也开启，默认 `true`（覆盖全聊天环境）；设 `false` 则仅主动回复后开启 |
 | `followup_backoff_seconds` | 退避梯度（秒），默认 `[30, 60, 90]` |
 | `followup_max_chain_rounds` / `followup_max_chain_seconds` | 连续自动跟进最大轮数（默认 4）/ 最长总时长（默认 900 秒） |
-| `followup_judge_provider_id` / `followup_judge_timeout_seconds` | 第 1 段判别模型（默认 `starryapi_glm/glm-5.3-flash`）与超时（默认 15 秒） |
+| `followup_judge_provider_id` / `followup_judge_timeout_seconds` | 第 1 段判别模型（默认 `starryapi_glm/glm-5.3-flash`）与超时（默认 30 秒） |
 | `followup_reply_timeout_seconds` | 等待实际回复发出的超时（默认 120 秒） |
 | `followup_respect_quiet_hours` | 遵守 quiet_hours 静默时段，默认 `true` |
 | `followup_ignore_uids` | 额外不进续聊缓存的 QQ 号（默认空，**不会改动 `other_bot_ids`**） |

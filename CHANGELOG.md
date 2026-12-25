@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.12.4 (2026-12-25)
+续聊判别超时默认放宽至 30 秒，并补齐续聊台账的 `time` 字段。
+
+### 线上实测与修复
+- v0.12.3 上线后真实流量验证：glm-5.3-flash 能准确区分「群友互相聊天」与「接机器人的话」（首次判别正确判 `false`）；窗口期间有人直接找机器人时 `direct_bot` 让位立即生效；
+- 实测发现部分 glm-5.3-flash 请求 15 秒内未返回导致 `TimeoutError`（已按预期 fail-silent 未接话），将 `followup_judge_timeout_seconds` 默认从 `15` 调整为 `30` 秒；
+- 修复 `_followup_judge` 写入 `decisions_*.jsonl` 的台账记录缺少 `time` 文本时间字段的问题；补充对应断言。
+
 ## 0.12.3 (2026-12-25)
 新增续聊退避窗口（follow-up window）：主动回复后整合后续非@非引用消息，交给轻量聊天模型判别续聊价值并经原生 pipeline 回复。
 

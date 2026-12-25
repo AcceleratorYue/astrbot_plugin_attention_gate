@@ -184,7 +184,7 @@ except ImportError:  # 兼容测试直接 import main 的场景
 decide_answers = decide_legacy
 
 PLUGIN_NAME = "astrbot_plugin_attention_gate"
-VERSION = "0.12.3"
+VERSION = "0.12.4"
 LOG = f"[{PLUGIN_NAME}]"
 
 DEFAULT_JEV_URL = "https://api.typesafe.ai/v1"
@@ -2412,10 +2412,11 @@ class AttentionGatePlugin(Star):
         )
         timeout = max(
             1.0,
-            _as_float(self._cfg("followup_judge_timeout_seconds", 15.0), 15.0),
+            _as_float(self._cfg("followup_judge_timeout_seconds", 30.0), 30.0),
         )
         base_record = {
             "ts": time.time(),
+            "time": _now_text(),
             "group": group_id,
             "sender": "followup",
             "sender_id": "",

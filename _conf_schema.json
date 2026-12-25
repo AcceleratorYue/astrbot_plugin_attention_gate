@@ -527,8 +527,8 @@
   "followup_judge_timeout_seconds": {
     "description": "【续聊窗口】续聊判别超时（秒）",
     "type": "float",
-    "default": 15.0,
-    "hint": "超时或异常一律视为不接（fail-silent）"
+    "default": 30.0,
+    "hint": "默认 30 秒（glm-5.3-flash 实测部分请求 15 秒内返回不全）；超时或异常一律视为不接（fail-silent）"
   },
   "followup_reply_timeout_seconds": {
     "description": "【续聊窗口】等待实际回复发出的超时（秒）",
