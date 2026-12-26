@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.13.1 (2026-12-26)
+WebUI 对齐 AstrBot 4.30+ 插件页面新规范，并修复原因栏几乎全是 `candidate_waiting` 的问题。
+
+### 原因栏修复（bug）
+- **原因**：deferred 主动候选进入 send_gate 时先写了一条 `reason=candidate_waiting` 的占位 trace；后续 Jev 判完或判不回时，`_send_gate_active_judge` 只 `update_trace` 更新了 `action`/`score` 两列并追加时间线事件，**漏更新了存放在 `extra_json` 里的 `reason`**。详情时间线里有真实原因，但列表读 `traces.reason` 就全是 `candidate_waiting`（属实现漏写，非设计如此）；
+- **写入端修复**：判回/判不回的 `update_trace` 均带上 `reason`；被取消（外层预算超时取消）或异常的候选在重新抛出/返回前也会写入终态 `reason`（`candidate_cancelled` / `candidate_error:*`）并记录 `decision` 事件，不再永久挂在 `candidate_waiting`；
+- **历史数据读取端兼容**：`TraceStore.list_traces` 对仍为占位的行批量从 `events` 表最后一次终态事件回填真实 `reason`/`action`（纯只读、不改库），所以升级后历史已存在的 `candidate_waiting` 行也会立刻显示真实原因；超过 180 秒仍无终态的历史行归为 `candidate_aborted`（前端显示「判定中断（未回写结果）」），仅 3 分钟内的真实在途候选保留 `candidate_waiting`（显示「候选等待判定中…」）。顺带修复了按 `local_gate` 等关键字筛选列表筛不到 deferred 判定的问题。
+
+### 4.30+ 页面规范对齐
+- `metadata.yaml` 新增官方 `views:` 声明（`ViewSpec` 严格模型校验通过：`name: attention-gate`、`target: plugin_page`、`title`、`description`、`icon: views/attention-gate/icon.svg`、`version: 1`、`actions: []`），宿主列表现在能显示中文标题「关注门控」、说明与 SVG 图标（之前没有声明，显示原始目录名 `attention-gate`）；
+- 新增 `.astrbot-plugin/i18n/zh-CN.json` 与 `en-US.json`（包含 `metadata.display_name`、`views.attention-gate.title` 与 `webui.*` 文案），符合 4.30 `_load_plugin_i18n` 目录与文件规范；
+- 前端对齐 4.30 bridge SDK：优先使用 `window.AstrBotPluginView`（官方首选名，`AstrBotPluginPage` 为兼容别名）；使用官方 `onContext` 订阅实时响应宿主 `isDark` 主题与 `locale` 变化，配合 `data-i18n` + `api.t` 实现中英文界面文案切换；导出改用官方 `api.download` 桥接（由宿主顶层窗口带鉴权下载，绕开沙箱 iframe 下载限制，失败自动回退 Blob）；保留 `<script src="/api/plugin/page/bridge-sdk.js">` 标准标签（由宿主 `process_plugin_page_html` 自动改写并注入 `asset_token`）。
+
+### 测试与兼容
+- 新增真实 SQLite 回填测试（含历史占位回填、超时不回填归 aborted、在途保留、写入端终态回填）与 `ViewSpec`/i18n 文件规范测试；全量测试通过，ruff 通过；
+- 兼容 AstrBot `>=4.30,<5`；无默认配置个人化新增。
+
 ## 0.13.0 (2026-12-25)
 WebUI 面板升级到当前完整判定链路（候选池 → 预筛 → 本地二筛 → 判断模型 + 续聊退避窗口），告别只看旧 trace 的面板逻辑。
 

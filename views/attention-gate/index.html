@@ -226,8 +226,8 @@
 <main>
   <header class="page-head">
     <div>
-      <h1>关注门控 · 运行面板 <span id="ver-pill" class="pill badge">-</span> <span id="mode-pill" class="pill">-</span></h1>
-      <p class="sub">面向 v0.13 的完整链路面板：候选池 → 预筛 → 本地二筛 → 判断模型判定，以及主动回复后的续聊退避窗口。下方总览来自本地 JSONL 台账（含池内筛除，比 SQLite trace 口径更全）。</p>
+      <h1><span data-i18n="webui.title">关注门控 · 运行面板</span> <span id="ver-pill" class="pill badge">-</span> <span id="mode-pill" class="pill">-</span></h1>
+      <p class="sub" data-i18n="webui.subtitle">全链路判定漏斗（候选池 → 预筛 → 本地二筛 → 判断模型）、续聊退避窗口与发送门控观测面板。</p>
     </div>
     <div class="toolbar">
       <label class="field">统计窗口
@@ -238,7 +238,7 @@
         </select>
       </label>
       <label class="field"><input id="auto-refresh" type="checkbox" /> 10 秒自动刷新</label>
-      <button id="refresh" class="primary" type="button">刷新</button>
+      <button id="refresh" class="primary" type="button" data-i18n="webui.refresh">刷新</button>
     </div>
   </header>
 
@@ -280,7 +280,7 @@
 
   <section class="panel" aria-label="判定漏斗">
     <div class="panel-head">
-      <h2>当前链路漏斗 <span class="muted" id="funnel-window-label"></span></h2>
+      <h2><span data-i18n="webui.panel_funnel">当前链路漏斗</span> <span class="muted" id="funnel-window-label"></span></h2>
       <span class="muted">柱长按「池筛除 + 预筛拦截 + 本地二筛跳过 + Jev 判定」中的最大值为基准</span>
     </div>
     <div class="funnel-bars" id="funnel-bars"></div>
@@ -288,9 +288,9 @@
 
   <section class="panel" aria-label="续聊退避窗口">
     <div class="panel-head">
-      <h2>续聊退避窗口 <span id="fu-state-pill" class="pill">-</span></h2>
+      <h2><span data-i18n="webui.panel_fu">续聊退避窗口</span> <span id="fu-state-pill" class="pill">-</span></h2>
       <div class="toolbar">
-        <button id="fu-save" class="primary" type="button">保存续聊设置</button>
+        <button id="fu-save" class="primary" type="button" data-i18n="webui.save_fu">保存续聊设置</button>
       </div>
     </div>
     <div class="chips" id="fu-stats-chips"></div>
@@ -328,8 +328,8 @@
   <div class="grid-2">
     <section class="panel" aria-label="本地二筛" style="margin-top:16px">
       <div class="panel-head">
-        <h2>本地二筛（local_gate）</h2>
-        <button id="lg-save" class="primary" type="button">保存本地二筛</button>
+        <h2 data-i18n="webui.panel_lg">本地二筛（local_gate）</h2>
+        <button id="lg-save" class="primary" type="button" data-i18n="webui.save_lg">保存本地二筛</button>
       </div>
       <div class="chips" id="lg-status-chips"></div>
       <p class="muted" id="lg-meta-text"></p>
@@ -356,8 +356,8 @@
 
     <section class="panel" aria-label="候选池" style="margin-top:16px">
       <div class="panel-head">
-        <h2>候选池（突发消息排序）</h2>
-        <button id="pool-save" class="primary" type="button">保存候选池</button>
+        <h2 data-i18n="webui.panel_pool">候选池（突发消息排序）</h2>
+        <button id="pool-save" class="primary" type="button" data-i18n="webui.save_pool">保存候选池</button>
       </div>
       <div class="chips" id="pool-status-chips"></div>
       <p class="muted" id="pool-groups-text"></p>
@@ -388,10 +388,10 @@
 
   <section class="panel" aria-label="判断模型">
     <div class="panel-head">
-      <h2>主动判定模型（Jev / Decision Provider）</h2>
+      <h2 data-i18n="webui.panel_decision">主动判定模型（Jev / Decision Provider）</h2>
       <div class="toolbar">
-        <button id="decision-test" type="button" title="点击后会向当前判断模型发起 1 次真实调用">测试连接（1 次调用，可能计费）</button>
-        <button id="decision-save" class="primary" type="button">保存判断模型</button>
+        <button id="decision-test" type="button" title="点击后会向当前判断模型发起 1 次真实调用" data-i18n="webui.test_decision">测试连接（1 次调用，可能计费）</button>
+        <button id="decision-save" class="primary" type="button" data-i18n="webui.save_decision">保存判断模型</button>
       </div>
     </div>
     <div class="toolbar">
@@ -414,7 +414,7 @@
 
   <section class="panel" aria-label="最近 trace">
     <div class="panel-head">
-      <h2>最近 Trace 记录</h2>
+      <h2 data-i18n="webui.panel_traces">最近 Trace 记录</h2>
       <div class="toolbar">
         <label class="field">动作
           <select id="action-filter">
@@ -436,7 +436,7 @@
             <option value="200">200</option>
           </select>
         </label>
-        <button id="traces-query" type="button">查询</button>
+        <button id="traces-query" type="button" data-i18n="webui.query">查询</button>
       </div>
     </div>
     <p class="muted">Trace 列表来自 SQLite（只含进入 trace 的判定记录）；候选池未选中、空段续聊等不写 trace 的记录请看上方漏斗统计。</p>
@@ -481,7 +481,7 @@
             <option value="14">14 天</option>
           </select>
         </label>
-        <button id="export" type="button">下载 JSON</button>
+        <button id="export" type="button" data-i18n="webui.export">下载 JSON</button>
       </div>
     </div>
     <p class="muted" style="margin:0">导出窗口内最多 500 条 trace，正文原文不包含在文件中，只保留 <code>content_hash</code> 与 <code>content_len</code>。</p>
@@ -498,7 +498,7 @@
 (function () {
   "use strict";
 
-  var api = window.AstrBotPluginPage || window.AstrBotPluginView;
+  var api = window.AstrBotPluginView || window.AstrBotPluginPage;
   var state = { window: "24h", traces: [], overview: null, timer: null };
   var dirty = { fu: false, lg: false, pool: false };
 
@@ -564,6 +564,42 @@
 
   function actionLabel(v) { return v ? (ACTION_LABELS[v] || String(v)) : "-"; }
   function modeLabel(v) { return v ? (MODE_LABELS[v] || String(v)) : "-"; }
+
+  function reasonLabel(trace) {
+    var r = String((trace && trace.reason) || "");
+    if (r === "candidate_waiting") {
+      return api && typeof api.t === "function"
+        ? api.t("webui.reason_candidate_waiting", "候选等待判定中…")
+        : "候选等待判定中…";
+    }
+    if (r === "candidate_aborted") {
+      return "判定中断（超时/未回写结果）";
+    }
+    if (r === "candidate_cancelled") {
+      return "判定被取消（外层预算耗尽）";
+    }
+    return r || "-";
+  }
+
+  function applyI18n() {
+    if (!api || typeof api.t !== "function") return;
+    var els = document.querySelectorAll("[data-i18n]");
+    for (var i = 0; i < els.length; i += 1) {
+      var el = els[i];
+      var key = el.getAttribute("data-i18n");
+      if (!el.dataset.i18nDefault) el.dataset.i18nDefault = el.textContent;
+      el.textContent = api.t(key, el.dataset.i18nDefault);
+    }
+    if (state.traces && state.traces.length) renderTraces();
+  }
+
+  function applyTheme(isDark) {
+    if (isDark === true) {
+      document.documentElement.setAttribute("data-theme", "dark");
+    } else if (isDark === false) {
+      document.documentElement.setAttribute("data-theme", "light");
+    }
+  }
 
   function actionClass(value) {
     return value && Object.prototype.hasOwnProperty.call(ACTION_LABELS, value) ? " action-" + value : "";
@@ -990,7 +1026,9 @@
       row.appendChild(actionCell);
       row.appendChild(node("td", null, formatScore(trace.score)));
       var reasonCell = node("td", "reason-cell");
-      reasonCell.appendChild(node("span", "reason-text", trace.reason || "-"));
+      var reasonSpan = node("span", "reason-text", reasonLabel(trace));
+      reasonSpan.title = trace.reason || "";
+      reasonCell.appendChild(reasonSpan);
       row.appendChild(reasonCell);
       row.appendChild(node("td", null, String(trace.event_count == null ? 0 : trace.event_count)));
       function open() { openDetail(trace.trace_id); }
@@ -1095,6 +1133,16 @@
     try {
       var data = await getJson("webui/export", { days: $("export-days").value || "3" });
       if (!data || data.ok === false) throw new Error((data && data.error) || "导出失败");
+      var filename = "attention-gate-traces-" + fileStamp() + ".json";
+      if (typeof api.download === "function") {
+        try {
+          await api.download("webui/export", { days: $("export-days").value || "3" }, filename);
+          setStatus("export-status", "已通过宿主下载导出 " + (data.count || 0) + " 条（已脱敏）。", false);
+          return;
+        } catch (downloadErr) {
+          // 宿主不支持 download 桥接时回退 Blob 下载
+        }
+      }
       var blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json;charset=utf-8" });
       var url = URL.createObjectURL(blob);
       var a = document.createElement("a");
@@ -1228,6 +1276,22 @@
     }
     if (!readyOk) {
       setBanner("等待 AstrBot 页面上下文超时：接口调用可能失败，请刷新页面或从插件管理页重新打开。", true);
+    }
+    if (typeof api.getContext === "function") {
+      var ctx = api.getContext();
+      if (ctx) applyTheme(ctx.isDark);
+    }
+    applyI18n();
+    if (typeof api.onContext === "function") {
+      var lastLocale = null;
+      api.onContext(function (nextCtx) {
+        if (!nextCtx) return;
+        applyTheme(nextCtx.isDark);
+        if (nextCtx.locale && nextCtx.locale !== lastLocale) {
+          lastLocale = nextCtx.locale;
+          applyI18n();
+        }
+      });
     }
     await refreshAll();
   }

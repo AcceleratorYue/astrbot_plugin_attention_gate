@@ -870,12 +870,82 @@ class TraceStore:
             )
             try:
                 rows = conn.execute(sql, params).fetchall()
+                traces = [self._row_to_trace(row) for row in rows]
+                self._resolve_candidate_reasons(conn, traces)
             finally:
                 _close_quiet(conn)
-            return [self._row_to_trace(row) for row in rows]
+            return traces
         except Exception as exc:
             self._debug("列出 trace 失败: %s", exc)
             return []
+
+    def _resolve_candidate_reasons(
+        self, conn: sqlite3.Connection, traces: list[dict[str, Any]]
+    ) -> None:
+        """回填候选占位 trace 的最终 reason（只读推导，不改库）。
+
+        早期 deferred 主动候选在入队时写入 ``reason=candidate_waiting``，后续判定
+        只追加了 decision/release 事件、未更新 ``extra.reason``，导致列表原因栏
+        清一色 candidate_waiting。这里对仍是占位的行批量查一次终态事件回填：
+        - 有终态事件：回填真实 reason / action / score；
+        - 超过 180 秒仍无终态（历史上被外层预算取消的候选）：标记为 candidate_aborted；
+        - 3 分钟以内仍在途：保留 candidate_waiting 并标记 pending_judge。
+        """
+
+        pending_ids = [
+            str(row.get("trace_id") or "")
+            for row in traces
+            if row.get("reason") == "candidate_waiting" and row.get("trace_id")
+        ]
+        if not pending_ids:
+            return
+        latest: dict[str, dict[str, Any]] = {}
+        for start in range(0, len(pending_ids), 400):
+            chunk = pending_ids[start : start + 400]
+            placeholders = ", ".join("?" for _ in chunk)
+            sql = (
+                "SELECT trace_id, stage, data_json FROM events "
+                f"WHERE trace_id IN ({placeholders}) "
+                "AND stage IN ('decision', 'release', 'precheck') "
+                "ORDER BY id ASC"
+            )
+            for tid, stage, dj in conn.execute(sql, chunk).fetchall():
+                data = _loads(dj, {})
+                if not isinstance(data, dict):
+                    continue
+                reason = str(data.get("reason") or "").strip()
+                if not reason:
+                    continue
+                if stage == "precheck" and str(data.get("action") or "") != "drop":
+                    continue
+                latest[str(tid)] = data
+
+        now = time.time()
+        for row in traces:
+            if row.get("reason") != "candidate_waiting":
+                continue
+            tid = str(row.get("trace_id") or "")
+            ev = latest.get(tid)
+            extra = row.get("extra") if isinstance(row.get("extra"), dict) else {}
+            row["extra"] = extra
+            if ev is not None:
+                rsn = str(ev.get("reason") or "").strip()
+                extra["reason"] = rsn
+                row["reason"] = rsn
+                act = str(ev.get("action") or "").strip()
+                if act in ("reply", "silence", "wait", "drop"):
+                    row["action"] = act
+                score = _opt_float(ev.get("score"))
+                if score is not None and row.get("score") is None:
+                    row["score"] = score
+                continue
+            age = now - (_opt_float(row.get("ts")) or now)
+            if age > 180.0:
+                extra["reason"] = "candidate_aborted"
+                row["reason"] = "candidate_aborted"
+                row["aborted_candidate"] = True
+            else:
+                row["pending_judge"] = True
 
     def stats(self, window_seconds: float = 86400.0) -> dict:
         try:

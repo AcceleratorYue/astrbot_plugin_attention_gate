@@ -187,7 +187,7 @@ except ImportError:  # 兼容测试直接 import main 的场景
 decide_answers = decide_legacy
 
 PLUGIN_NAME = "astrbot_plugin_attention_gate"
-VERSION = "0.13.0"
+VERSION = "0.13.1"
 LOG = f"[{PLUGIN_NAME}]"
 
 DEFAULT_JEV_URL = "https://api.typesafe.ai/v1"
@@ -4237,6 +4237,28 @@ class AttentionGatePlugin(Star):
         except Exception as exc:  # noqa: BLE001
             logger.debug("%s 恢复主动候选冷却失败: %s", LOG, exc)
 
+    def _mark_candidate_trace_finished(
+        self, trace_id: str, reason: str, action: str
+    ) -> None:
+        """判定被取消/异常时也回填 trace 终态 reason，避免永远停在 candidate_waiting。"""
+
+        if not trace_id:
+            return
+        try:
+            store = self._traces()
+            if store is not None:
+                store.update_trace(trace_id, action=action, reason=reason)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self._trace_event(
+                trace_id,
+                "decision",
+                {"action": action, "reason": reason, "deferred": True},
+            )
+        except Exception:  # noqa: BLE001
+            pass
+
     async def _send_gate_active_judge(self, event: Any, req: Any, lane: Any) -> bool:
         """共享决策窗口：窗口合并完成后，再执行主动回复 Jev 决策。"""
         payload = event.get_extra(ACTIVE_CANDIDATE_EXTRA) or {}
@@ -4265,9 +4287,15 @@ class AttentionGatePlugin(Star):
             )
         except asyncio.CancelledError:
             self._restore_active_candidate_cooldown(event)
+            self._mark_candidate_trace_finished(
+                trace_id, "candidate_cancelled", ACTION_SILENCE
+            )
             raise
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
             self._restore_active_candidate_cooldown(event)
+            self._mark_candidate_trace_finished(
+                trace_id, f"candidate_error:{type(exc).__name__}", ACTION_SILENCE
+            )
             return False
         decision_info = detail.get("decision") or {}
         ledger = {
@@ -4299,6 +4327,7 @@ class AttentionGatePlugin(Star):
                     trace_id,
                     action=str(decision_info.get("action") or ACTION_SILENCE),
                     score=decision_info.get("score"),
+                    reason=reason,
                 )
             self._trace_event(
                 trace_id,
@@ -4334,6 +4363,7 @@ class AttentionGatePlugin(Star):
                 action=str(decision_info.get("action") or ACTION_REPLY),
                 score=decision_info.get("score"),
                 released_at=time.time(),
+                reason=reason,
             )
         self._trace_event(
             trace_id,

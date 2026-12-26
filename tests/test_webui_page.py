@@ -73,7 +73,7 @@ const elements = {};
 for (const id of ids) elements[id] = new El('div');
 
 const overviewPayload = {
-  ok: true, version: '0.13.0', mode: 'enforce', window: '24h', now: 1700000000,
+  ok: true, version: '0.13.1', mode: 'enforce', window: '24h', now: 1700000000,
   now_text: '2026-12-25 22:30:00',
   funnel: {
     ok: true, pool_not_chosen: 120, prefilter_blocked: 35, local_gate_skipped: 12,
@@ -125,7 +125,7 @@ global.window = {
     assert.strictEqual(elements['c-pool'].textContent, '120');
     assert.strictEqual(elements['c-fu'].textContent, '2 / 6');
     assert.strictEqual(elements['fu-provider'].value, '');
-    assert.ok(elements['ver-pill'].textContent === 'v0.13.0');
+    assert.ok(elements['ver-pill'].textContent === 'v0.13.1');
     assert.ok(elements['fu-sessions'].children.length === 2);
     assert.strictEqual(elements['traces-empty'].hidden, true);
     process.stdout.write('FRONTEND_SMOKE_OK\n');

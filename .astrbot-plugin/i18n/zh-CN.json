@@ -1,0 +1,28 @@
+{
+  "metadata": {
+    "display_name": "消息发送门控"
+  },
+  "views": {
+    "attention-gate": {
+      "title": "关注门控"
+    }
+  },
+  "webui": {
+    "title": "关注门控 · 运行面板",
+    "subtitle": "全链路判定漏斗（候选池 → 预筛 → 本地二筛 → 判断模型）、续聊退避窗口与发送门控观测面板。",
+    "refresh": "刷新",
+    "save_fu": "保存续聊设置",
+    "save_lg": "保存本地二筛",
+    "save_pool": "保存候选池",
+    "save_decision": "保存判断模型",
+    "test_decision": "测试连接（1 次调用，可能计费）",
+    "query": "查询",
+    "export": "下载 JSON",
+    "panel_funnel": "当前链路漏斗",
+    "panel_fu": "续聊退避窗口",
+    "panel_lg": "本地二筛（local_gate）",
+    "panel_pool": "候选池（突发消息排序）",
+    "panel_decision": "主动判定模型（Jev / Decision Provider）",
+    "panel_traces": "最近 Trace 记录"
+  }
+}

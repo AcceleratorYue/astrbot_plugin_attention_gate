@@ -408,6 +408,8 @@ def summarize_trace(
         "content_len": _opt_int(row.get("content_len")),
         "event_count": _event_count(store, row, trace_id),
         "send_ok": row.get("send_ok"),
+        "pending_judge": bool(row.get("pending_judge")),
+        "aborted_candidate": bool(row.get("aborted_candidate")),
     }
 
 

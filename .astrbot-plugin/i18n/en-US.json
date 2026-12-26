@@ -1,0 +1,28 @@
+{
+  "metadata": {
+    "display_name": "Attention Gate"
+  },
+  "views": {
+    "attention-gate": {
+      "title": "Attention Gate"
+    }
+  },
+  "webui": {
+    "title": "Attention Gate · Console",
+    "subtitle": "Full-pipeline funnel (pool → prefilter → local gate → decision model), follow-up window and send-gate observability.",
+    "refresh": "Refresh",
+    "save_fu": "Save follow-up",
+    "save_lg": "Save local gate",
+    "save_pool": "Save pool",
+    "save_decision": "Save decision model",
+    "test_decision": "Test (1 API call, may bill)",
+    "query": "Search",
+    "export": "Download JSON",
+    "panel_funnel": "Pipeline Funnel",
+    "panel_fu": "Follow-up Window",
+    "panel_lg": "Local Gate (local_gate)",
+    "panel_pool": "Candidate Pool",
+    "panel_decision": "Decision Model (Jev / Provider)",
+    "panel_traces": "Recent Traces"
+  }
+}
