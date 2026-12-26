@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime as _dt
+import inspect
 import json
 import re
 import time
@@ -77,6 +78,7 @@ def format_batch_lines(
     *,
     max_items: int = 40,
     max_chars: int = 5000,
+    bot_ts: float = 0.0,
 ) -> tuple[str, list[dict[str, Any]]]:
     """把缓存批次整合成带时间、昵称和引用/@ 关系标记的文本块。"""
 
@@ -95,11 +97,20 @@ def format_batch_lines(
             time_str = _dt.datetime.fromtimestamp(ts).strftime("%H:%M:%S")
         elif len(time_str) > 5 and time_str[-5] == ":":
             time_str = time_str[-5:]
+        rel_str = ""
+        if bot_ts > 0 and ts > 0:
+            gap = ts - bot_ts
+            rel_str = f" 上句后{gap:+.1f}s" if abs(gap) < 10000 else ""
         sender = str(item.get("sender_name") or item.get("sender_id") or "群友").strip()
         mid = str(item.get("message_id") or "")
         pres = item.get("presence") if isinstance(item.get("presence"), dict) else {}
-        tag = "[回我] " if (pres.get("at_bot") or pres.get("quoted_bot")) else ""
-        line = f"[{time_str or '??:??:??'} #{mid} {sender}] {tag}{content}"
+        if item.get("at_other"):
+            tag = "[回别人] "
+        elif pres.get("at_bot") or pres.get("quoted_bot"):
+            tag = "[回我] "
+        else:
+            tag = ""
+        line = f"[{time_str or '??:??:??'}{rel_str} #{mid} {sender}] {tag}{content}"
         if lines and total + len(line) > max_chars:
             break
         lines.append(line)
@@ -147,51 +158,76 @@ def parse_judge_decision(text: Any) -> dict[str, Any]:
     return {"should_reply": False, "reason": "unparseable_fail_silent"}
 
 
+def clean_quote_tags(text: Any) -> str:
+    """去掉回复标签外壳（如 [quote:123] / [quote] / [引用消息]），保留正文可读文本。"""
+
+    s = str(text or "")
+    s = re.sub(r"\[(?:quote(?::\d+)?|引用消息)\]", "", s)
+    return s.strip()
+
+
 def build_judge_prompts(
     *,
     bot_names: Iterable[str],
     bot_text: str,
     batch_text: str,
+    bot_time_str: str = "",
+    trigger_sender: str = "",
+    trigger_time_str: str = "",
+    trigger_content: str = "",
+    background_text: str = "",
 ) -> tuple[str, str]:
-    """构造续聊判别的 system / user prompt（紧凑、只输出结论）。"""
+    """第 1 段粗筛守门 prompt：拦明确不该接的，灰度放行给第 2 段主模型决定。"""
 
     names = "、".join(str(n) for n in bot_names if str(n)) or "机器人"
+    clean_bt = clean_quote_tags(bot_text)
     system_prompt = (
-        f"你是一个群聊续聊判别器。群里的机器人叫「{names}」。\n"
-        "机器人刚刚在群里说了话，现在给你看随后这一小段时间内群里的新消息。\n"
-        "请判断：这些新消息里是否有在接机器人刚才的话、回应/追问它、对它的话发表看法或接梗，"
-        "并且机器人现在自然接一句是合适的。\n"
-        "判别要点：\n"
-        "1. 即使没有 @ 或引用，只要语气、内容明显是在回应机器人刚说的话，就判 true；\n"
-        "2. 注意每条消息前面的时间与内容里的 [引用...]、[At:...] 标记："
-        "如果群友明显在回别人、在互相私聊、或在聊一个完全不相干的新话题，判 false，不要硬插话；\n"
-        "3. 纯表情、纯刷屏、无意义重复或与上文无关的内容判 false；\n"
-        "4. 拿不准、可回可不回时，默认判 false，保持克制。\n"
-        "【防 Bot 互刷、车轱辘话与元评论（重点拦截，优先级最高）】\n"
-        "群里常有多个 AI 账号。请特别避开以下「Bot 互刷/车轱辘话/元评论」特征，命中任一即判 false：\n"
-        "a) 互相接话链：新消息里有多人在互相引用、互相 @ 或彼此回话接梗（不是对「我」说的），"
-        "即使其中夹了一两句像回应机器人的话，整体仍是群友/其它账号在互相聊，不要横插进去；\n"
-        "b) 换主语复读/翻花样：新消息只是在复述、照搬句式、换个称呼改写刚才的话，"
-        "或对同一个比喻/梗重复加一层夸张说法，没有新事实、真问题或新方向；\n"
-        "c) 设定接龙与互捧：围绕虚构的规章/协议/合同/委员会/认证头衔/盖章罚款不断加设定、"
-        "互相立规矩、互相夸梗捧场，或用括号写「（安静听着）」「（没接话）」之类的舞台旁白；\n"
-        "d) 排比解释或术语接龙：对同一个字/标点/术语逐个写含义接龙、轮流堆专业名词炫技造句等已经表演完一轮的内容；\n"
-        "e) 非对话噪音：运行状态/运行中、[onebot]、模型名自报、429/500 或 Error code 报错与切换提示、纯图片/表情/转发刷屏。\n"
-        "f) 元评论（对上一句话的旁观点评而非回应事情本身）：新消息不回答具体事情或问题，"
-        "而是对刚才那句话、那个措辞或语气发表赏析与解读——如摘出半句加引号点评「这话说得…」、"
-        "解释「潜台词是/翻译一下就是/说白了就是」、用「X约等于/相当于Y」换喻总结、"
-        "感慨「画风/反差/画面感/太真实了/有点东西」、打分评级（「综合评级」「XX值拉满」），"
-        "或只针对梗本身作元话题点评（像相声/双簧）。这类话只评价上句、没有推进对话，"
-        "不要顺着它再去评论上一句话，判 false。\n"
-        "反之，只有当你能看到真正推进对话的回应——如带 [回我] 标记对事情本身的回答、"
-        "真实的提问/追问、具体的新生活经历或事实信息、非点评非复读的新观点——且此刻接一句自然时，才判 true。\n"
+        f"你是群里的机器人「{names}」的续聊【第 1 段粗筛守门员】。\n"
+        "流程是两段式：你判 true 只是【放行给第 2 段主模型】去生成回复——第 2 段能看上下文图片、读完整语境，"
+        "觉得没必要时会自己调用 keep_silent 保持沉默；你判 false 则是直接拦截、不打扰大家。\n"
+        "因此你的职责是【拦掉明确不该接的】，而不是替第 2 段做最终发言决定。\n"
+        "\n"
+        "【判 false（满足任一即拦截）】\n"
+        "1. 别人正在互相聊 / 发话者未讲完自己的话：新消息主要在互相引用、互相 @ 别人或彼此接梗；"
+        "或是某人在连续补充叙述他自己刚才那段故事/对局（连续独白，不是在接本机器人的话，别打断他）；"
+        "或只是无钩子语气词、「6」式刷屏。\n"
+        "2. 附和、复读与元评论：换词附和/同意并复述（如“你说得对，…”照搬上句）、换词序复读；"
+        "对上一句措辞口气、画风反差、潜台词的点评赏析（元评论，如“这话说得…”“X约等于Y”）；"
+        "虚构规章/协议/委员会/认证头衔/盖章罚款的设定接龙与互捧；一字多义或术语排比接龙；"
+        "面向群体的喊口号/全局性呼吁（容易引来其他 Bot 合唱刷屏）；运行状态、报错文本。\n"
+        "3. 话题无关：话题已明显偏转到与本机器人无关的新话题，或只是在问别人某个封闭的事务状态（不涉及本机器人本身）。\n"
+        "4. 图片的时序与图文配对不符（务必看“上句后 +Xs”秒数判断）：\n"
+        "   - 物理时序不符：图片距机器人上句极短（如“上句后+0.5s”，不足约 2 秒），人根本来不及看完上句再去找图，"
+        "说明是碰巧同时发出的无关消息，判 false；\n"
+        "   - 图文绑定别人：图片在几秒内紧跟/伴随着【同一个人的一条文字】（那个人不是本机器人），说明图配的是那条文字；"
+        "若那条文字与机器人无关，这张图也是无关的，判 false。\n"
+        "\n"
+        "【判 true（放行给第 2 段主模型自行决定发话或 keep_silent）】\n"
+        "1. 回应机器人的真实反驳或新观点：针对机器人的话给出不同意见、明确区分或新论据（不是换词附和）。\n"
+        "2. 顺机器人的梗开玩笑或互动（不是附和复述）：调侃本机器人、引用本机器人的话接着打趣、跟机器人玩互动动作——"
+        "即便“可接可沉默”，也判 true 放行交第 2 段决定。\n"
+        "3. 同人合理延时的图片/表情包：与机器人有过对话的【同一个发话人】在合理反应延时之后（非秒发）单独发来的图/表情，"
+        "且没有绑定别人的无关文字——判 true 放行让第 2 段看图判断。\n"
+        "4. 涉及本机器人的问题或开放有趣的问题：问题直接涉及本机器人（如问“这是新猫吗”），或是开放有趣、能让人想答的问题（如开放选择题）。\n"
+        "\n"
+        "输入标记说明：行内“上句后+Xs”是该消息距机器人上句发出的秒数；[回我] 表示 @ 或引用了本机器人；"
+        "[回别人] 表示该消息主要在回复其他群友（供你理解指代，若你接上它会是在跟那个人说话则判 false）。"
+        "【此前背景】是本窗口前几档已出现但未触发回复的旧消息，仅供理解上下文指代，重点判断【本次新消息】。\n"
         '只输出 JSON，不要输出任何解释或 markdown 代码块：{"should_reply": true或false, "reason": "一句话原因"}'
     )
-    user_prompt = (
-        f"【机器人刚才在群里说的话】\n{str(bot_text or '')[:800]}\n\n"
-        f"【这段时间内群里的新消息（按时间顺序）】\n{batch_text}"
-    )
-    return system_prompt, user_prompt
+
+    parts = []
+    if trigger_content.strip():
+        t_line = f"（{trigger_time_str}）" if trigger_time_str else ""
+        parts.append(
+            f"【前情：哪句话触发了你那句回复】\n群友「{trigger_sender}」{t_line}说：\n{str(trigger_content)[:400]}"
+        )
+    bt_head = f"【你刚才说的话（{bot_time_str}）】" if bot_time_str else "【你刚才说的话】"
+    parts.append(f"{bt_head}\n{clean_bt[:800]}")
+    if background_text.strip():
+        parts.append(f"【此前背景（前几档旧消息，仅供理解指代，不要专门回旧话）】\n{background_text}")
+    parts.append(f"【本次新消息（重点判断这段）】\n{batch_text}")
+    return system_prompt, "\n\n".join(parts)
 
 
 def build_followup_reply_prompt(
@@ -364,6 +400,7 @@ class FollowUpManager:
         *,
         is_direct: bool = False,
         excluded: bool = False,
+        at_other: bool = False,
         umo: str = "",
         event: Any = None,
     ) -> None:
@@ -401,6 +438,7 @@ class FollowUpManager:
             "time": str(record.get("time") or ""),
             "ts": _as_float(record.get("ts"), self._now()),
             "presence": record.get("presence") if isinstance(record.get("presence"), dict) else {},
+            "at_other": bool(at_other),
         }
         buf = s.setdefault("buffer", [])
         buf.append(item)
@@ -422,6 +460,7 @@ class FollowUpManager:
         umo: str,
         event: Any = None,
         fu_token: str = "",
+        trigger_info: dict[str, Any] | None = None,
     ) -> None:
         """机器人发言发出后：续聊发言交回原循环续链，普通发言开启全新退避窗口。"""
 
@@ -443,7 +482,7 @@ class FollowUpManager:
 
         if not is_proactive and not self.after_main_reply():
             return
-        self._start_session(group_id, text, ts, umo, event)
+        self._start_session(group_id, text, ts, umo, event, trigger_info=trigger_info)
 
     def _handle_late_followup_token(
         self, group_id: str, fu_token: str, text: str, ts: float
@@ -515,6 +554,7 @@ class FollowUpManager:
         *,
         chain_depth: int = 0,
         chain_started_at: float | None = None,
+        trigger_info: dict[str, Any] | None = None,
     ) -> None:
         if self.respect_quiet() and self._is_quiet(group_id):
             self.cancel(group_id, reason="quiet_hours")
@@ -540,6 +580,8 @@ class FollowUpManager:
             "chain_depth": int(chain_depth or 0),
             "bot_text": bot_text[:1000],
             "bot_ts": ts,
+            "trigger_info": trigger_info or {},
+            "bg_msgs": [],
             "buffer": [],
             "last_event_ref": ref,
             "last_fu_text": "",
@@ -618,10 +660,21 @@ class FollowUpManager:
             pass
 
     async def _safe_judge(
-        self, group_id: str, bot_text: str, batch: list[dict[str, Any]]
+        self, group_id: str, bot_text: str, batch: list[dict[str, Any]],
+        extra: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         try:
-            decision = await self._judge_fn(group_id, bot_text, batch)
+            fn = self._judge_fn
+            use_extra = True
+            try:
+                params = inspect.signature(fn).parameters.values()
+                if not any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in params) and len(
+                    [p for p in params if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)]
+                ) < 4:
+                    use_extra = False
+            except (TypeError, ValueError):
+                pass
+            decision = await (fn(group_id, bot_text, batch, extra or {}) if use_extra else fn(group_id, bot_text, batch))
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001
@@ -687,7 +740,12 @@ class FollowUpManager:
                         continue
 
                     bot_text = str(s.get("bot_text") or "")
-                    decision = await self._safe_judge(group_id, bot_text, batch)
+                    extra_j = {
+                        "bot_ts": s.get("bot_ts"),
+                        "trigger_info": s.get("trigger_info") or {},
+                        "bg_msgs": list(s.get("bg_msgs") or []),
+                    }
+                    decision = await self._safe_judge(group_id, bot_text, batch, extra_j)
                     if not self._is_current(group_id, gen) or not self.enabled():
                         self._close_if_current(group_id, gen)
                         return
@@ -703,6 +761,11 @@ class FollowUpManager:
                         },
                     )
                     if not decision.get("should_reply"):
+                        # 跨档背景保留：判 NO 的批次存入背景区供下一档理解指代（不断档，且不重复判旧话）
+                        bg = s.setdefault("bg_msgs", [])
+                        bg.extend(batch[-20:])
+                        if len(bg) > 24:
+                            del bg[: len(bg) - 24]
                         if str(decision.get("reason") or "").startswith("judge_error:"):
                             self.stats["judge_error"] += 1
                         else:
@@ -794,6 +857,8 @@ class FollowUpManager:
                         s["chain_depth"] = next_depth
                         s["bot_text"] = str(s.get("last_fu_text") or bot_text)
                         s["last_fu_text"] = ""
+                        s["bg_msgs"] = []
+                        s["trigger_info"] = {}
                         self.stats["followup_sent"] += 1
                         self._emit(
                             group_id,

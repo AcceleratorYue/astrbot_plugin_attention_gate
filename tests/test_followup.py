@@ -72,9 +72,7 @@ class FollowUpFunctionTests(unittest.TestCase):
     def test_judge_prompt_anti_bot_loop_rules_generic_and_tag_marker(self) -> None:
         sysp, _ = fu.build_judge_prompts(bot_names=["测试机器人"], bot_text="hi", batch_text="x")
         # 保留原有人味接话 4 条规则，同时包含防互刷 5 类特征
-        self.assertIn("1. 即使没有 @ 或引用", sysp)
-        self.assertIn("4. 拿不准、可回可不回时，默认判 false", sysp)
-        for kw in ("防 Bot 互刷", "互相引用", "换主语复读", "委员会", "旁白", "接龙", "运行状态", "Error code", "元评论", "这话说得", "潜台词", "约等于"):
+        for kw in ("第 1 段粗筛守门员", "keep_silent", "换词附和", "委员会", "接龙", "运行状态", "元评论", "这话说得", "X约等于Y", "上句后", "0.5s", "图文", "放行给第 2 段"):
             self.assertIn(kw, sysp)
         # 通用去个人化：不含本机特定昵称
         for personal in ("星澜", "澜澜", "烧鲸", "拾一"):
@@ -91,12 +89,76 @@ class FollowUpFunctionTests(unittest.TestCase):
         self.assertIn("[回我]", lines[1])
         self.assertIn("[回我]", lines[2])
 
+    async def test_manager_accumulates_bg_msgs_across_no_segments(self) -> None:
+        step = {"n": 0}
+        calls: list[dict] = []
+        holder: dict[str, fu.FollowUpManager] = {}
+
+        async def fake_sleep(sec: float) -> None:
+            step["n"] += 1
+            mgr = holder["mgr"]
+            if step["n"] == 1:
+                mgr.on_user_message("g1", _rec("a1", "第一档消息", "甲", "11", "none"), at_other=True)
+            elif step["n"] == 2:
+                mgr.on_user_message("g1", _rec("a2", "第二档消息", "乙", "22", "none"))
+
+        async def fake_judge(group_id, bot_text, batch, extra=None):
+            calls.append({"batch": list(batch), "extra": dict(extra or {})})
+            return {"should_reply": False, "reason": "no"}
+
+        async def fake_reply(*a, **kw):
+            return None
+
+        def cfg(k, d=None):
+            return {
+                "followup_enabled": True,
+                "followup_after_main_reply": True,
+                "followup_backoff_seconds": [30, 60, 90],
+                "followup_max_chain_rounds": 4,
+                "followup_max_chain_seconds": 900,
+                "followup_ignore_uids": [],
+            }.get(k, d)
+        mgr = fu.FollowUpManager(cfg=cfg, judge_fn=fake_judge, reply_fn=fake_reply, sleep_func=fake_sleep)
+        holder["mgr"] = mgr
+        mgr.on_bot_sent("g1", "上句", ts=1700000000.0, is_proactive=True, trigger_info={"sender": "原发话人", "content": "起因", "time_str": "19:00:00"})
+        for _ in range(20):
+            await asyncio.sleep(0)
+            if len(calls) >= 2:
+                break
+        await mgr.aclose()
+        self.assertGreaterEqual(len(calls), 2)
+        self.assertEqual(calls[0]["extra"].get("bg_msgs"), [])
+        self.assertEqual(calls[0]["batch"][0]["content"], "第一档消息")
+        bg2 = calls[1]["extra"].get("bg_msgs") or []
+        self.assertTrue(any(b.get("content") == "第一档消息" and b.get("at_other") for b in bg2))
+        self.assertEqual(calls[1]["batch"][0]["content"], "第二档消息")
+        self.assertEqual((calls[0]["extra"].get("trigger_info") or {}).get("content"), "起因")
+
+    def test_relative_time_trigger_bg_and_at_other_tagging(self) -> None:
+        bot_ts = 1700000000.0
+        b = [{"ts": bot_ts + 0.53, "message_id": "1", "sender_name": "A", "content": "[图片]"}, {"ts": bot_ts + 12.3, "message_id": "2", "sender_name": "B", "content": "回别人", "at_other": True}]
+        txt, _ = fu.format_batch_lines(b, bot_ts=bot_ts)
+        self.assertIn("上句后+0.5s", txt)
+        self.assertIn("上句后+12.3s", txt)
+        self.assertIn("[回别人]", txt)
+        sysp, usr = fu.build_judge_prompts(
+            bot_names=["星澜"], bot_text="[quote:12] 测试正文", batch_text=txt,
+            bot_time_str="19:20:43", trigger_sender="某人", trigger_time_str="19:20:10",
+            trigger_content="源话", background_text="[背景行] 之前的旧话",
+        )
+        self.assertIn("测试正文", usr)
+        self.assertNotIn("[quote:12]", usr)
+        self.assertIn("19:20:43", usr)
+        self.assertIn("某人", usr)
+        self.assertIn("源话", usr)
+        self.assertIn("此前背景", usr)
+
     def test_prompts_contain_bot_text_and_names(self) -> None:
         sysp, usr = fu.build_judge_prompts(
             bot_names=["星澜", "澜澜"], bot_text="这么问反倒更可疑了", batch_text="[19:00 维C] 我又不是人工智能"
         )
         self.assertIn("星澜", sysp)
-        self.assertTrue("克制" in sysp or "fail" in sysp.lower())
+        self.assertTrue("拦掉明确不该接的" in sysp and "keep_silent" in sysp)
         self.assertIn("这么问反倒更可疑了", usr)
         self.assertIn("我又不是人工智能", usr)
         rp = fu.build_followup_reply_prompt("这么问反倒更可疑了", "[19:00 维C] 我又不是人工智能", "接梗")

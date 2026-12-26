@@ -187,7 +187,7 @@ except ImportError:  # 兼容测试直接 import main 的场景
 decide_answers = decide_legacy
 
 PLUGIN_NAME = "astrbot_plugin_attention_gate"
-VERSION = "0.13.8"
+VERSION = "0.14.0"
 LOG = f"[{PLUGIN_NAME}]"
 
 DEFAULT_JEV_URL = "https://api.typesafe.ai/v1"
@@ -2481,6 +2481,40 @@ class AttentionGatePlugin(Star):
             self._followup = mgr
         return mgr
 
+    def _lookup_followup_trigger_info(
+        self, state: dict[str, Any], bot_text: str
+    ) -> dict[str, Any]:
+        """从会话缓冲找触发本条回复的源消息（优先近期 @/引用本机器人的群消息）。"""
+
+        try:
+            buf = list(state.get("buffer") or [])
+            non_self = [
+                b for b in buf
+                if not b.get("is_self")
+                and str(b.get("content") or "").strip()
+                and str(b.get("content") or "") != bot_text
+            ]
+            if not non_self:
+                return {}
+            now = time.time()
+            recent = [b for b in non_self if now - _as_float(b.get('ts'), 0) < 180]
+            pool_c = recent or non_self
+            chosen = pool_c[-1]
+            for b in reversed(pool_c):
+                pres = b.get("presence") or {}
+                if pres.get("at_bot") or pres.get("quoted_bot"):
+                    chosen = b
+                    break
+            ts = _as_float(chosen.get("ts"), 0.0)
+            t_str = time.strftime("%H:%M:%S", time.localtime(ts)) if ts else ""
+            return {
+                "sender": str(chosen.get("sender_name") or ""),
+                "content": str(chosen.get("content") or "")[:400],
+                "time_str": t_str,
+            }
+        except Exception:  # noqa: BLE001
+            return {}
+
     def _followup_session_active(self, group_id: str) -> bool:
         mgr = getattr(self, "_followup", None)
         if mgr is None or not mgr.enabled():
@@ -2516,7 +2550,8 @@ class AttentionGatePlugin(Star):
             logger.debug("%s 续聊窗口 %s: group=%s %s", LOG, event_name, group_id, fields)
 
     async def _followup_judge(
-        self, group_id: str, bot_text: str, batch: list[dict[str, Any]]
+        self, group_id: str, bot_text: str, batch: list[dict[str, Any]],
+        extra: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """第 1 段：轻量聊天模型判别缓存块是否有续聊价值（失败一律 fail-silent）。"""
 
@@ -2545,14 +2580,29 @@ class AttentionGatePlugin(Star):
             except Exception:  # noqa: BLE001
                 provider_id = ""
 
-        batch_text, kept = followup_mod.format_batch_lines(batch)
+        extra = extra or {}
+        bot_ts = _as_float(extra.get("bot_ts"), 0.0)
+        ti = extra.get("trigger_info") if isinstance(extra.get("trigger_info"), dict) else {}
+        bg_msgs = extra.get("bg_msgs") if isinstance(extra.get("bg_msgs"), list) else []
+        batch_text, kept = followup_mod.format_batch_lines(batch, bot_ts=bot_ts)
         if not kept:
             return {"should_reply": False, "reason": "empty_batch"}
         if not provider_id:
             return {"should_reply": False, "reason": "no_provider"}
+        background_text, _ = followup_mod.format_batch_lines(
+            bg_msgs[-24:], bot_ts=bot_ts, max_items=24, max_chars=2400
+        )
+        bt_time_str = time.strftime("%H:%M:%S", time.localtime(bot_ts)) if bot_ts else ""
 
-        system_prompt, user_prompt = followup_mod.build_judge_prompts(
-            bot_names=self._bot_names(), bot_text=bot_text, batch_text=batch_text
+        system_prompt, user_prompt = followup_mod.build_judge_prompts(
+            bot_names=self._bot_names(),
+            bot_text=bot_text,
+            batch_text=batch_text,
+            bot_time_str=bt_time_str,
+            trigger_sender=str(ti.get("sender") or ""),
+            trigger_time_str=str(ti.get("time_str") or ""),
+            trigger_content=str(ti.get("content") or ""),
+            background_text=background_text,
         )
         preview_lines = batch_text.splitlines()[:3]
         batch_preview = " ｜ ".join(line[:80] for line in preview_lines)[:240]
@@ -3623,13 +3673,13 @@ class AttentionGatePlugin(Star):
                 sender_id in other_bots
                 or sender_id == self_id
                 or sender_id in mgr.ignore_uids()
-                or presence.get("kind") == "at_one"
             )
             mgr.on_user_message(
                 group_id,
                 record,
                 is_direct=direct,
                 excluded=excluded,
+                at_other=(presence.get("kind") == "at_one"),
                 umo=str(getattr(event, "unified_msg_origin", "") or ""),
                 event=event,
             )
@@ -4181,6 +4231,9 @@ class AttentionGatePlugin(Star):
         state["last_bot_sender"] = str(
             event.get_sender_id() or state.get("last_dispatch_sender") or ""
         )
+        trig_info = None
+        if not fu_token:
+            trig_info = self._lookup_followup_trigger_info(state, text)
         self._followup_manager().on_bot_sent(
             group_id,
             text,
@@ -4189,6 +4242,7 @@ class AttentionGatePlugin(Star):
             umo=str(getattr(event, "unified_msg_origin", "") or f"napcat:GroupMessage:{group_id}"),
             event=event,
             fu_token=fu_token,
+            trigger_info=trig_info,
         )
 
     def _expire_candidate_pending(self, state: dict[str, Any], now: float) -> None:
