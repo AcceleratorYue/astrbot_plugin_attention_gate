@@ -24,6 +24,7 @@
     /{plugin_name}/webui/decision-test POST（判断模型连通性测试，消耗 1 次模型调用）
     /{plugin_name}/webui/overview GET （新版总览：漏斗/候选池/本地二筛/续聊实时快照）
     /{plugin_name}/webui/settings POST（保存白名单内的模块参数）
+    /{plugin_name}/webui/followup-history GET（历史续聊判别记录）
 """
 
 from __future__ import annotations
@@ -92,6 +93,7 @@ _ROUTE_SUFFIXES = (
     "webui/decision-test",
     "webui/overview",
     "webui/settings",
+    "webui/followup-history",
 )
 
 #: 判断模型后端可选项。
@@ -560,7 +562,11 @@ MAX_JSONL_LINES_PER_FILE = 60000
 
 
 def _read_jsonl_window(
-    path: Path, since_ts: float, max_lines: int = MAX_JSONL_LINES_PER_FILE
+    path: Path,
+    since_ts: float,
+    max_lines: int = MAX_JSONL_LINES_PER_FILE,
+    *,
+    must_contain: str = "",
 ) -> list[dict[str, Any]]:
     """读取文件中 ts >= since_ts 的记录，限制最多扫描行数，供只读统计使用。"""
 
@@ -570,6 +576,8 @@ def _read_jsonl_window(
             for idx, line in enumerate(fh):
                 if idx >= max_lines:
                     break
+                if must_contain and must_contain not in line:
+                    continue
                 line = line.strip()
                 if not line:
                     continue
@@ -957,6 +965,89 @@ def build_overview(
     }
 
 
+def build_followup_history(
+    data_dir: Any,
+    *,
+    limit: Any = 50,
+    window: Any = "7d",
+    verdict: Any = "",
+    group: Any = "",
+    now: Any = None,
+) -> dict[str, Any]:
+    """从 ``decisions_*.jsonl`` 读取历史续聊判别记录（只读，毫秒级子串预筛）。"""
+
+    name = normalize_window(window)
+    seconds = WINDOW_SECONDS[name]
+    current = _opt_float(now) or time.time()
+    since = current - seconds
+    limit_value = parse_limit(limit)
+    verdict_text = _as_text(verdict).strip().lower()
+    if verdict_text not in ("", "yes", "no", "error"):
+        verdict_text = ""
+    group_text = _as_text(group).strip()
+
+    matched: list[dict[str, Any]] = []
+    root = _resolve_root(data_dir)
+    if root is not None:
+        for path in _day_files(root, "decisions", since, current):
+            for row in _read_jsonl_window(
+                path, since, must_contain="followup_judge"
+            ):
+                rsn = _as_text(row.get("reason")).strip()
+                if not rsn.startswith("followup_judge"):
+                    continue
+                if verdict_text:
+                    v_key = (
+                        "yes" if rsn.startswith("followup_judge_yes")
+                        else "error" if rsn.startswith("followup_judge_error")
+                        else "no"
+                    )
+                    if v_key != verdict_text:
+                        continue
+                gid = _as_text(row.get("group")).strip()
+                if group_text and gid != group_text:
+                    continue
+                f = row.get("followup") if isinstance(row.get("followup"), dict) else {}
+                ts = _opt_float(row.get("ts"))
+                verdict_key = (
+                    "yes" if rsn.startswith("followup_judge_yes")
+                    else "error" if rsn.startswith("followup_judge_error")
+                    else "no"
+                )
+                judge_reason = (
+                    _as_text(f.get("judge_reason")).strip()
+                    or _as_text(f.get("error")).strip()
+                    or _as_text(f.get("reason")).strip()
+                    or rsn
+                )
+                matched.append(
+                    {
+                        "ts": ts,
+                        "time": _as_text(row.get("time")).strip() or format_ts(ts),
+                        "group_id": gid,
+                        "verdict": verdict_key,
+                        "act": bool(row.get("act")),
+                        "batch_count": _opt_int(f.get("batch_count")) or 0,
+                        "provider_id": _as_text(f.get("provider_id")).strip(),
+                        "judge_reason": judge_reason,
+                        "bot_text_preview": _as_text(f.get("bot_text_preview")).strip(),
+                        "batch_preview": _as_text(f.get("batch_preview")).strip(),
+                    }
+                )
+    matched.sort(key=lambda item: item["ts"] or 0.0, reverse=True)
+    items = matched[:limit_value]
+    return {
+        "ok": True,
+        "window": name,
+        "count": len(items),
+        "limit": limit_value,
+        "verdict": verdict_text,
+        "group": group_text,
+        "total_matched": len(matched),
+        "items": items,
+    }
+
+
 # ---------------------------------------------------------------------------
 # handler 与注册
 # ---------------------------------------------------------------------------
@@ -1232,6 +1323,20 @@ def register_web_apis(
             response.update(result)
         return _respond(response)
 
+    async def webui_followup_history() -> Any:
+        try:
+            payload = await asyncio.to_thread(
+                build_followup_history,
+                data_dir_getter,
+                limit=_query_value("limit", "50"),
+                window=_query_value("window", "7d"),
+                verdict=_query_value("verdict", ""),
+                group=_query_value("group", ""),
+            )
+        except Exception as exc:  # noqa: BLE001
+            payload = _failure("读取历史续聊记录失败", exc)
+        return _respond(payload)
+
     specs = (
         ("webui/status", webui_status, ["GET"], "关注门控 WebUI：运行状态"),
         ("webui/stats", webui_stats, ["GET"], "关注门控 WebUI：窗口统计"),
@@ -1252,6 +1357,7 @@ def register_web_apis(
         ),
         ("webui/overview", webui_overview, ["GET"], "关注门控 WebUI：新版模块总览与漏斗"),
         ("webui/settings", webui_settings, ["POST"], "关注门控 WebUI：模块参数白名单保存"),
+        ("webui/followup-history", webui_followup_history, ["GET"], "关注门控 WebUI：历史续聊判别记录"),
     )
     registered = 0
     for suffix, handler, methods, desc in specs:
@@ -1281,6 +1387,7 @@ __all__ = [
     "build_followup_info",
     "build_local_gate_info",
     "build_overview",
+    "build_followup_history",
     "build_pool_stats",
     "normalize_module_settings",
     "build_stats",

@@ -107,6 +107,7 @@ global.window = {
   AstrBotPluginPage: {
     ready: () => Promise.resolve(),
     apiGet: (ep, params) => {
+      if (ep === 'webui/followup-history') return Promise.resolve({ ok: true, count: 1, total_matched: 1, items: [{ time: '12-26 08:14:09', group_id: '949180063', verdict: 'yes', batch_count: 2, judge_reason: '接梗', provider_id: 'p/d', bot_text_preview: '辛苦了', batch_preview: '过年之前没假了' }] });
       if (ep === 'webui/overview') return Promise.resolve(overviewPayload);
       if (ep === 'webui/decision') return Promise.resolve({ ok: true, backend: 'astrbot', provider_id: 'demo_decision', default_provider_id: 'demo_decision', providers: [{ id: 'demo_decision', model: 'jev-4b', type: 'system_one_decision', enabled: true }], legacy: { model: 'demo', endpoint: 'https://example.invalid/v1' } });
       if (ep === 'webui/traces') return Promise.resolve({ ok: true, traces: [{ trace_id: 't1', time: '2026-12-25 22:00:00', group_id: '1001', action: 'silence', score: 0.01, reason: 'local_gate_low', event_count: 2 }] });
@@ -127,6 +128,7 @@ global.window = {
     assert.strictEqual(elements['fu-provider'].value, '');
     assert.ok(String(elements['ver-pill'].textContent).startsWith('v0.13.'));
     assert.ok(elements['fu-sessions'].children.length === 2);
+    assert.strictEqual(elements['fu-history-rows'].children.length, 1);
     assert.strictEqual(elements['traces-empty'].hidden, true);
     process.stdout.write('FRONTEND_SMOKE_OK\n');
     process.exit(0);

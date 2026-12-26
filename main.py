@@ -187,7 +187,7 @@ except ImportError:  # 兼容测试直接 import main 的场景
 decide_answers = decide_legacy
 
 PLUGIN_NAME = "astrbot_plugin_attention_gate"
-VERSION = "0.13.7"
+VERSION = "0.13.8"
 LOG = f"[{PLUGIN_NAME}]"
 
 DEFAULT_JEV_URL = "https://api.typesafe.ai/v1"
@@ -2551,9 +2551,12 @@ class AttentionGatePlugin(Star):
         if not provider_id:
             return {"should_reply": False, "reason": "no_provider"}
 
-        system_prompt, user_prompt = followup_mod.build_judge_prompts(
-            bot_names=self._bot_names(), bot_text=bot_text, batch_text=batch_text
+        system_prompt, user_prompt = followup_mod.build_judge_prompts(
+            bot_names=self._bot_names(), bot_text=bot_text, batch_text=batch_text
         )
+        preview_lines = batch_text.splitlines()[:3]
+        batch_preview = " ｜ ".join(line[:80] for line in preview_lines)[:240]
+        bot_text_preview = str(bot_text or "")[:120]
         timeout = max(
             1.0,
             _as_float(self._cfg("followup_judge_timeout_seconds", 30.0), 30.0),
@@ -2589,6 +2592,8 @@ class AttentionGatePlugin(Star):
                 "stage": "judge",
                 "batch_count": len(kept),
                 "provider_id": provider_id,
+                "bot_text_preview": bot_text_preview,
+                "batch_preview": batch_preview,
                 "error": type(exc).__name__,
             }
             self._ledger(record)
@@ -2605,6 +2610,8 @@ class AttentionGatePlugin(Star):
             "stage": "judge",
             "batch_count": len(kept),
             "provider_id": provider_id,
+            "bot_text_preview": bot_text_preview,
+            "batch_preview": batch_preview,
             "judge_reason": decision["reason"],
             "raw_preview": text[:200],
         }

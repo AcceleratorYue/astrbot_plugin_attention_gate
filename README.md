@@ -27,7 +27,7 @@ AstrBot 的消息发送门控插件（v0.12.4）。它把“要不要主动接�
 
 ## 兼容性：AstrBot 版本与插件版本
 
-> **当前版本（v0.13.7）基于 AstrBot 4.30 及以上设计，元数据声明 `>=4.30,<5`，不兼容 AstrBot 4.29 及以下。**
+> **当前版本（v0.13.8）基于 AstrBot 4.30 及以上设计，元数据声明 `>=4.30,<5`，不兼容 AstrBot 4.29 及以下。**
 > - **AstrBot 4.29 及以下**：请使用 **v0.10.1**（元数据 `>=4.29,<4.30`）。
 > - **AstrBot 4.30.0 – 4.30.3**：可使用 `>=4.30` 的 0.10.2 / 0.11.x / 0.12.x。基础门控与判定可用；v0.12.x 的官方插件间服务（`context.service`，4.30.4 引入）自动降级跳过，续聊退避窗口若遇宿主不支持原生唤醒则 fail-silent 不触发回复。
 > - **AstrBot 4.30.4 – 4.30.5+**：支持官方插件间服务（`>=4.30.4`）；**推荐 `>=4.30.5`**（支持 WebUI 判断模型等 `_special` Provider 选择器，完整支持续聊退避窗口原生管线，本版在 4.30.5 实测）。
@@ -818,7 +818,7 @@ send       发送完成
 当前 WebUI 已升级到 v0.13 链路逻辑：
 
 - **漏斗总览（来自 `decisions_*.jsonl` 与 `candidate_pool_*.jsonl`，近 1 小时 / 24 小时 / 7 天可选）**：候选池 `pool_not_chosen` 筛除、预筛 `rerank_low/prefilter_low` 拦截、本地二筛 `local_gate` 跳过（shadow 模式显示 `would_skip` 数）、Jev 实际判定数与回复率、续聊判别 `yes/no/error`、SQLite trace 记录数，并配漏斗比例条。这解决了旧版只看 trace（漏掉池内筛除与部分预判拦截）的问题；
-- **续聊退避窗口面板**：实时显示当前活跃窗口（群号、第几档退避、已收集消息条数、距下次判别秒数或等待回复状态、当前链深度与时长）与本次加载以来的运行统计（开窗/判 YES/判 NO/失败/空段跳过/实际续聊发出/@ 让位关闭）；可直接修改并保存 `followup_enabled`、`followup_after_main_reply`、`followup_respect_quiet_hours`、退避梯度、最大轮数、最长总时长、判别超时与判别聊天模型（下拉框为真实聊天模型 Provider，留空跟随主聊）；
+- **续聊退避窗口面板**：实时显示当前活跃窗口（群号、第几档退避、已收集消息条数、距下次判别秒数或等待回复状态、当前链深度与时长）与本次加载以来的运行统计（开窗/判 YES/判 NO/失败/空段跳过/实际续聊发出/@ 让位关闭）以及 **`other_bot_ids` 继承过滤计数**；面板内还内置**历史续聊判定记录表**（默认近 7 天，可按结论 yes/no/error、时间范围、条数筛选，直接读 `decisions_*.jsonl` 台账展示时间、群、结论、批次条数、机器人上句与本批新消息摘要、模型判别理由与所用模型；新记录带批次摘要，早期未存摘要的老记录显示判别理由与时间）；可直接修改并保存 `followup_enabled`、`followup_after_main_reply`、`followup_respect_quiet_hours`、退避梯度、最大轮数、最长总时长、判别超时与判别聊天模型（下拉框为真实聊天模型 Provider，留空跟随主聊）；
 - **本地二筛与候选池面板**：显示当前模式、阈值、模型文件是否就绪、训练元信息；可直接切换 `off` / `shadow` / `enforce` 与关键参数保存；
 - **判断模型面板**：配置 `decision_backend`（`auto`/`astrbot`/`legacy`）与 `decision_provider_id`；显示题数与兜底接口地址。「测试连接」按钮明确标注「1 次调用，可能计费」并弹出确认框，未确认绝不发起模型调用；
 - **最近 Trace 列表与详情**：支持动作筛选、原因关键字（如 `local_gate` / `veto` / `score`）筛选、条数选择，点击展开时间线详情（新记录的详情 `extra` 中包含 `local_gate` 与 `pool` 字段）。主动候选延迟判定的原因栏已修复：入库时占位 `candidate_waiting` 会在判定结束/取消/异常时回填真实 `reason`，列表读取时也会从终态事件回填历史占位行（历史遗留超时未回写的行显示「判定中断（未回写结果）」，仅真正在途 3 分钟内的候选显示「候选等待判定中」）；
@@ -835,6 +835,7 @@ send       发送完成
 | `/{插件名}/webui/status` | GET | 无（保留兼容） |
 | `/{插件名}/webui/stats` | GET | `window=1h\|24h\|7d`（默认 24h，SQLite trace 口径） |
 | `/{插件名}/webui/overview` | GET | `window=1h\|24h\|7d`：完整漏斗、候选池统计、本地二筛状态、续聊实时快照、聊天模型列表 |
+| `/{插件名}/webui/followup-history` | GET | `limit`、`window=1h\|24h\|7d`（默认 7d）、`verdict=yes\|no\|error`、`group`：读 JSONL 台账的历史续聊判别列表 |
 | `/{插件名}/webui/settings` | POST | 仅接受白名单字段（续聊/本地二筛/候选池参数），校验后写入配置并落盘；含未知键或非法值整批拒绝 |
 | `/{插件名}/webui/traces` | GET | `limit`（默认 50，上限 200）、`group`、`action`、`since`、`keyword`（原因/动作关键字） |
 | `/{插件名}/webui/trace` | GET | `trace_id` |

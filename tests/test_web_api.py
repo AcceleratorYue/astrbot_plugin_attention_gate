@@ -26,7 +26,7 @@ from observability import web_api  # noqa: E402
 from observability.trace_store import TraceStore  # noqa: E402
 
 PLUGIN_NAME = "astrbot_plugin_attention_gate"
-VERSION = "0.13.7"
+VERSION = "0.13.8"
 
 
 def route_path(suffix: str) -> str:
@@ -167,7 +167,7 @@ def get_handler(context, suffix: str):
 class RegisterWebApisTest(unittest.TestCase):
     def test_registers_read_and_decision_routes_with_plugin_prefix(self):
         context, count = register(store=None)
-        self.assertEqual(count, 9)
+        self.assertEqual(count, 10)
         self.assertEqual(
             context.routes,
             [
@@ -180,6 +180,7 @@ class RegisterWebApisTest(unittest.TestCase):
                 route_path("webui/decision-test"),
                 route_path("webui/overview"),
                 route_path("webui/settings"),
+                route_path("webui/followup-history"),
             ],
         )
         expected_methods = {
@@ -693,7 +694,7 @@ class RealTraceStoreTest(unittest.IsolatedAsyncioTestCase):
         store.record_trace({"action": "reply", "extra": {"reason": "x"}})
         store.flush()
         context, count = register(store=store, mode_getter=lambda: "shadow")
-        self.assertEqual(count, 9)
+        self.assertEqual(count, 10)
 
         status = payload_of(await get_handler(context, "webui/status")())
         self.assertTrue(status["ok"])

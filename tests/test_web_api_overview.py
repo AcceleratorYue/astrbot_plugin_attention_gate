@@ -126,6 +126,45 @@ class OverviewBuilderTests(unittest.TestCase):
         self.assertEqual(ov["chat_providers"][0]["id"], "chat1")
 
 
+class FollowupHistoryTests(unittest.TestCase):
+    def test_build_followup_history_filters_and_time_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            now = time.time()
+            day = time.strftime("%Y%m%d", time.localtime(now))
+            rows = [
+                {"ts": now - 5000, "reason": "followup_judge_no", "group": "g1", "followup": {"batch_count": 1, "judge_reason": "旧NO", "provider_id": "p/a"}},
+                {"ts": now - 100, "reason": "semantic:score(2.0)", "group": "g1", "action": "candidate_dispatch"},
+                {"ts": now - 60, "reason": "followup_judge_yes", "group": "g1", "act": True, "followup": {"batch_count": 2, "judge_reason": "接梗", "provider_id": "p/a", "bot_text_preview": "上句内容", "batch_preview": "摘要内容"}},
+                {"ts": now - 30, "reason": "followup_judge_error", "group": "g2", "act": False, "followup": {"batch_count": 3, "error": "TimeoutError", "provider_id": "p/b"}},
+                {"ts": now - 10, "reason": "followup_judge_no", "group": "g2", "act": False, "followup": {"batch_count": 1, "judge_reason": "新NO"}},
+            ]
+            (root / f"decisions_{day}.jsonl").write_text(
+                "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n",
+                encoding="utf-8",
+            )
+            res = web_api.build_followup_history(root, window="24h", now=now)
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["count"], 4)
+            self.assertEqual(res["items"][0]["verdict"], "no")
+            self.assertEqual(res["items"][1]["verdict"], "error")
+            self.assertEqual(res["items"][2]["batch_preview"], "摘要内容")
+            self.assertTrue(res["items"][-1]["time"])  # 无 time 字段的老记录用 ts 兜底
+            self.assertEqual(res["items"][-1]["verdict"], "no")
+
+            only_yes = web_api.build_followup_history(root, window="24h", verdict="yes", now=now)
+            self.assertEqual(only_yes["count"], 1)
+            self.assertEqual(only_yes["items"][0]["judge_reason"], "接梗")
+
+            only_g2_err = web_api.build_followup_history(root, window="24h", verdict="error", group="g2", now=now)
+            self.assertEqual(only_g2_err["count"], 1)
+            self.assertEqual(only_g2_err["items"][0]["judge_reason"], "TimeoutError")
+
+            # 1h 窗口排除 5000 秒前老记录
+            one_h = web_api.build_followup_history(root, window="1h", now=now)
+            self.assertEqual(one_h["total_matched"], 3)
+
+
 class ModuleSettingsValidationTests(unittest.TestCase):
     def test_whitelist_and_types(self) -> None:
         updates = web_api.normalize_module_settings(

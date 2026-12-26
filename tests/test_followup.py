@@ -599,6 +599,8 @@ class FollowUpPluginIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(rec["reason"].startswith("semantic:"))
         self.assertEqual(rec["action"], "followup_judge")
         self.assertIsInstance(rec.get("time"), str) and self.assertTrue(rec["time"])
+        self.assertIn("接话内容", rec["followup"].get("batch_preview", ""))
+        self.assertIn("刚才说的话", rec["followup"].get("bot_text_preview", ""))
 
     async def test_plugin_followup_judge_default_falls_back_to_main_chat(self) -> None:
         p = self._plugin({"followup_judge_provider_id": ""})

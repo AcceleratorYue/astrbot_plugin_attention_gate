@@ -298,6 +298,44 @@
     <h3>正在运行的续聊窗口</h3>
     <div id="fu-sessions" class="session-list"></div>
     <div id="fu-sessions-empty" class="empty" hidden>当前没有正在运行的续聊窗口（机器人实际发出回复后会自动开启；静默时段或手动让位时不开启）。</div>
+        <h3>历史续聊判定记录</h3>
+    <div class="toolbar">
+      <label class="field">结论
+        <select id="fu-hist-verdict">
+          <option value="">全部</option>
+          <option value="yes">判 YES（触发回复）</option>
+          <option value="no">判 NO（不接）</option>
+          <option value="error">异常 / 超时</option>
+        </select>
+      </label>
+      <label class="field">范围
+        <select id="fu-hist-window">
+          <option value="1h">近 1 小时</option>
+          <option value="24h">近 24 小时</option>
+          <option value="7d" selected>近 7 天</option>
+        </select>
+      </label>
+      <label class="field">条数
+        <select id="fu-hist-limit">
+          <option value="30">30</option>
+          <option value="50" selected>50</option>
+          <option value="100">100</option>
+          <option value="200">200</option>
+        </select>
+      </label>
+      <button id="fu-hist-refresh" type="button">查询历史</button>
+    </div>
+    <p class="muted">来自 decisions_*.jsonl 台账（不写 SQLite trace），展示每一次第 1 段判别。新记录带「本批新消息」摘要便于对照理由；判 YES 后实际是否发出见续聊发送日志。</p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>时间</th><th>群</th><th>结论</th><th>批次</th><th>机器人上句 / 本批新消息</th><th>判别理由 / 模型</th></tr>
+        </thead>
+        <tbody id="fu-history-rows"></tbody>
+      </table>
+    </div>
+    <div id="fu-hist-empty" class="empty" hidden>该筛选条件下暂无历史续聊判别记录。</div>
+    <p id="fu-hist-status" class="status" role="status" aria-live="polite"></p>
     <h3>参数设置</h3>
     <div class="form-row">
       <label class="check"><input id="fu-enabled" type="checkbox" /> 启用续聊窗口（followup_enabled）</label>
@@ -440,7 +478,7 @@
         <button id="traces-query" type="button" data-i18n="webui.query">查询</button>
       </div>
     </div>
-    <p class="muted">Trace 列表来自 SQLite（只含进入 trace 的判定记录）；候选池未选中、空段续聊等不写 trace 的记录请看上方漏斗统计。</p>
+    <p class="muted">Trace 列表来自 SQLite（只含进入 trace 的判定记录）；候选池未选中请看上方漏斗，续聊历史判别请看上方「续聊退避窗口」面板内的历史表。</p>
     <div class="table-wrap">
       <table>
         <thead>
@@ -903,6 +941,64 @@
     }
   }
 
+  function shortProvider(pid) {
+    var s = String(pid || "");
+    var idx = s.lastIndexOf("/");
+    return idx >= 0 ? s.slice(idx + 1) : s;
+  }
+
+  function renderFollowupHistory(data) {
+    var tbody = $("fu-history-rows");
+    tbody.replaceChildren();
+    var items = Array.isArray(data.items) ? data.items : [];
+    $("fu-hist-empty").hidden = items.length > 0;
+    items.forEach(function (it) {
+      var tr = document.createElement("tr");
+      var t1 = document.createElement("td");
+      t1.textContent = it.time || "-";
+      tr.appendChild(t1);
+      var t2 = document.createElement("td");
+      t2.textContent = it.group_id || "-";
+      tr.appendChild(t2);
+      var t3 = document.createElement("td");
+      var cls = it.verdict === "yes" ? "pill on" : (it.verdict === "error" ? "pill danger" : "pill off");
+      var label = it.verdict === "yes" ? "判 YES" : (it.verdict === "error" ? "异常" : "判 NO");
+      t3.appendChild(node("span", cls, label));
+      tr.appendChild(t3);
+      var t4 = document.createElement("td");
+      t4.textContent = (it.batch_count || 0) + " 条";
+      tr.appendChild(t4);
+      var t5 = document.createElement("td");
+      if (it.bot_text_preview) {
+        t5.appendChild(node("div", "muted", "上句：" + it.bot_text_preview));
+      }
+      t5.appendChild(node("div", null, it.batch_preview || "（早期记录未存批次摘要）"));
+      tr.appendChild(t5);
+      var t6 = document.createElement("td");
+      t6.appendChild(node("div", null, it.judge_reason || "-"));
+      if (it.provider_id) t6.appendChild(node("div", "muted", "模型：" + shortProvider(it.provider_id)));
+      tr.appendChild(t6);
+      tbody.appendChild(tr);
+    });
+  }
+
+  async function loadFollowupHistory() {
+    var params = {
+      verdict: $("fu-hist-verdict").value || "",
+      window: $("fu-hist-window").value || "7d",
+      limit: $("fu-hist-limit").value || "50"
+    };
+    setStatus("fu-hist-status", "加载中…", false);
+    try {
+      var data = await getJson("webui/followup-history", params);
+      if (!data || data.ok === false) throw new Error((data && data.error) || "历史接口返回失败");
+      renderFollowupHistory(data);
+      setStatus("fu-hist-status", "显示 " + (data.count || 0) + " 条（符合筛选共 " + (data.total_matched || 0) + " 条）", false);
+    } catch (error) {
+      setStatus("fu-hist-status", "加载历史失败：" + errorText(error), true);
+    }
+  }
+
   // ---------------- 判断模型 ----------------
 
   function decisionOptionText(provider) {
@@ -1189,6 +1285,7 @@
         state.timer = setInterval(function () {
           loadOverview();
           loadTraces();
+          loadFollowupHistory();
         }, 10000);
       }
     });
@@ -1247,6 +1344,10 @@
     $("decision-save").addEventListener("click", saveDecision);
     $("decision-test").addEventListener("click", testDecision);
 
+    $("fu-hist-refresh").addEventListener("click", loadFollowupHistory);
+    $("fu-hist-verdict").addEventListener("change", loadFollowupHistory);
+    $("fu-hist-window").addEventListener("change", loadFollowupHistory);
+    $("fu-hist-limit").addEventListener("change", loadFollowupHistory);
     $("traces-query").addEventListener("click", loadTraces);
     $("action-filter").addEventListener("change", loadTraces);
     $("limit").addEventListener("change", loadTraces);
@@ -1258,7 +1359,7 @@
   }
 
   async function refreshAll() {
-    await Promise.all([loadOverview(), loadDecision(), loadTraces()]);
+    await Promise.all([loadOverview(), loadDecision(), loadTraces(), loadFollowupHistory()]);
     if (state.overview) {
       // overview 回来后再刷一次判断模型提示里的题数
       loadDecision();
