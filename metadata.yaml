@@ -15,7 +15,7 @@ desc: >-
   本版面向 AstrBot 4.30 及以上（>=4.30,<5）；官方插件间服务需 >=4.30.4，Provider 选择器需 >=4.30.5
   （推荐 4.30.5+）；AstrBot 4.29 及以下不支持本版，请使用 0.10.1。
   不依赖其它发送门控插件的目录、状态或模型。
-version: 0.13.4
+version: 0.13.5
 author: AcceleratorYue
 repo: https://github.com/AcceleratorYue/astrbot_plugin_attention_gate
 social_link: https://github.com/AcceleratorYue

@@ -337,21 +337,22 @@ class FollowUpManagerTests(unittest.IsolatedAsyncioTestCase):
 
         async def judge_fn(group_id, bot_text, batch):
             if yes_budget[0] <= 0:
-                return {"should_reply": False, "reason": "测试中暂不判YES"}
+                return {"should_reply": False, "reason": "暂不判YES"}
             yes_budget[0] -= 1
             return {"should_reply": True, "reason": "yes"}
 
-        sent_prompts: list[str] = []
-
-        async def reply_fn(group_id, umo, prompt, token, source_event, stop_signal, target_record):
-            captured_tokens.append(token)
-            sent_prompts.append(prompt)
-            # 前两笔都模拟「超时后才发出」：不在 reply_fn 里立即回调，由测试稍后手动回调 fu_token
-
+        dispatched_q: asyncio.Queue = asyncio.Queue()
+        segment_sleep_q: asyncio.Queue = asyncio.Queue()
         holder: dict = {}
 
+        async def reply_fn(group_id, umo, prompt, token, *args):
+            captured_tokens.append(token)
+            await dispatched_q.put(token)
+
         async def fake_sleep(secs):
-            await asyncio.sleep(0.005)
+            # 每次进入新一段退避 sleep 都投递信号，测试严格按事件等待
+            await segment_sleep_q.put("segment")
+            await asyncio.sleep(0.001)
             m = holder.get("mgr")
             if m is not None and m.is_active("g1"):
                 m.on_user_message("g1", _rec("u", "接话内容"))
@@ -364,59 +365,61 @@ class FollowUpManagerTests(unittest.IsolatedAsyncioTestCase):
         )
         holder["mgr"] = mgr
         mgr.reply_timeout = lambda: 0.02
+
+        async def wait_after_timeout_registered(tok: str) -> None:
+            # 事件驱动等待：直到该 token 已被登记为超时（_late_attempts 中出现）且 pending 已清空
+            for _ in range(500):
+                entry = mgr._late_attempts.get(tok)
+                cur = mgr.session("g1")
+                pending_tok = cur.get("pending", {}).get("token") if cur and cur.get("pending") else None
+                if entry is not None and pending_tok != tok:
+                    return
+                # 等待循环至少进入一次 sleep/让出调度
+                try:
+                    await asyncio.wait_for(segment_sleep_q.get(), timeout=0.2)
+                except asyncio.TimeoutError:
+                    await asyncio.sleep(0.005)
+
         mgr.on_bot_sent("g1", "开场", ts=time.time(), is_proactive=True, umo="u")
+        first_token = await asyncio.wait_for(dispatched_q.get(), timeout=2)
+        await wait_after_timeout_registered(first_token)
 
-        # 等第一笔投递发生并超时（进入下一档 sleep）
-        for _ in range(200):
-            if captured_tokens:
-                break
-            await asyncio.sleep(0.01)
-        await asyncio.sleep(0.06)  # 足够让 wait_for 超时并进入下一段退避
-        self.assertTrue(captured_tokens)
-        first_token = captured_tokens[0]
-
-        # 晚到的 after_message_sent 回调到达
+        # 晚到的 after_message_sent 到达：补记并重开链
         mgr.on_bot_sent("g1", "迟到的续聊A", ts=time.time(), is_proactive=True, umo="u", fu_token=first_token)
         self.assertEqual(mgr.stats["followup_sent"], 1)
-        # 重复回调同一个 token 不应重复计数/重开
         mgr.on_bot_sent("g1", "迟到的续聊A", ts=time.time(), is_proactive=True, umo="u", fu_token=first_token)
         self.assertEqual(mgr.stats["followup_sent"], 1)
+        self.assertEqual(mgr.session("g1")["chain_depth"], 1)
+        self.assertEqual(mgr.session("g1")["bot_text"], "迟到的续聊A")
 
-        sess = mgr.session("g1")
-        self.assertIsNotNone(sess)
-        self.assertEqual(sess["chain_depth"], 1)
-        self.assertEqual(sess["bot_text"], "迟到的续聊A")
-
-        # 让新链里的下一笔继续超时发出并再次晚到，验证 chain_depth 正常递增到 2
+        # 新链里放行下一笔判 YES 再测一次晚到恢复，验证 chain_depth 递增到 2
         yes_budget[0] = 1
-        for _ in range(200):
-            if len(captured_tokens) >= 2:
+        second_token = None
+        while True:
+            t_next = await asyncio.wait_for(dispatched_q.get(), timeout=2)
+            if t_next != first_token:
+                second_token = t_next
                 break
-            await asyncio.sleep(0.01)
-        await asyncio.sleep(0.06)
-        self.assertGreaterEqual(len(captured_tokens), 2)
-        second_token = [t for t in captured_tokens if t != first_token][0]
+        await wait_after_timeout_registered(second_token)
         mgr.on_bot_sent("g1", "迟到的续聊B", ts=time.time(), is_proactive=True, umo="u", fu_token=second_token)
         self.assertEqual(mgr.stats["followup_sent"], 2)
         self.assertEqual(mgr.session("g1")["chain_depth"], 2)
         await mgr.shutdown()
 
     async def test_late_token_not_resurrected_after_direct_bot_cancel(self) -> None:
-        captured_tokens: list[str] = []
+        captured_q: asyncio.Queue = asyncio.Queue()
+        late_sleep_q: asyncio.Queue = asyncio.Queue()
 
         async def judge_fn(*args):
             return {"should_reply": True, "reason": "yes"}
 
         async def reply_fn(group_id, umo, prompt, token, *args):
-            captured_tokens.append(token)
-
-        holder: dict = {}
+            await captured_q.put(token)
 
         async def fake_sleep(secs):
-            await asyncio.sleep(0.005)
-            m = holder.get("mgr")
-            if m is not None and m.is_active("g1"):
-                m.on_user_message("g1", _rec("u", "接话内容"))
+            await late_sleep_q.put(1)
+            await asyncio.sleep(0.001)
+            mgr.on_user_message("g1", _rec("u", "接话内容"))
 
         mgr = fu.FollowUpManager(
             cfg=lambda k, d=None: {"followup_backoff_seconds": [1, 2, 3]}.get(k, d),
@@ -424,15 +427,16 @@ class FollowUpManagerTests(unittest.IsolatedAsyncioTestCase):
             reply_fn=reply_fn,
             sleep_func=fake_sleep,
         )
-        holder["mgr"] = mgr
         mgr.reply_timeout = lambda: 0.02
         mgr.on_bot_sent("g1", "开场", ts=time.time(), is_proactive=True, umo="u")
-        for _ in range(200):
-            if captured_tokens:
+        tok = await asyncio.wait_for(captured_q.get(), timeout=2)
+        for _ in range(500):
+            if tok in mgr._late_attempts and (not mgr.session("g1").get("pending")):
                 break
-            await asyncio.sleep(0.01)
-        await asyncio.sleep(0.06)
-        tok = captured_tokens[0]
+            try:
+                await asyncio.wait_for(late_sleep_q.get(), timeout=0.2)
+            except asyncio.TimeoutError:
+                await asyncio.sleep(0.005)
 
         # 用户 @机器人 触发让位取消窗口
         mgr.on_user_message("g1", _rec("d", "@星澜"), is_direct=True)
@@ -454,11 +458,9 @@ class FollowUpManagerTests(unittest.IsolatedAsyncioTestCase):
             now_func=clock.now,
         )
         mgr.on_bot_sent("g1", "开场", ts=clock.now(), is_proactive=True, umo="u")
-        # 调用方没传 excluded=True，管理器内部也必须继承 other_bot_ids
         mgr.on_user_message("g1", _rec("b1", "名单内bot发言", "BotA", "900001"), excluded=False)
         self.assertEqual(mgr.session("g1")["buffer"], [])
         self.assertEqual(mgr.stats["bot_messages_filtered"], 1)
-        # 名单内账号即使 @本机器人(is_direct=True) 也不取消窗口
         mgr.on_user_message("g1", _rec("b2", "@星澜 在吗", "BotA", "900001"), is_direct=True)
         self.assertTrue(mgr.is_active("g1"))
         self.assertEqual(mgr.session("g1")["buffer"], [])
@@ -481,13 +483,10 @@ class FollowUpManagerTests(unittest.IsolatedAsyncioTestCase):
             now_func=clock.now,
         )
         mgr.on_bot_sent("g1", "开场", ts=clock.now(), is_proactive=True, umo="u")
-        # 未列入 other_bot_ids 的账号（即使像 bot）照常进入缓存、正常参与判别
         mgr.on_user_message("g1", _rec("ok1", "质检通过账号的发言", "某Bot昵称", "777777"), excluded=False)
         self.assertEqual(len(mgr.session("g1")["buffer"]), 1)
         await asyncio.sleep(0.02)
         self.assertEqual(judged_batches[0], ["质检通过账号的发言"])
-
-        # 运行中名单更新立即生效（只读，不写回配置）
         cfg_dict["other_bot_ids"] = ["900001", "777777"]
         await mgr.shutdown()
         self.assertEqual(cfg_dict["other_bot_ids"], ["900001", "777777"])

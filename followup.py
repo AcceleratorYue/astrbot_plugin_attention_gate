@@ -279,6 +279,8 @@ class FollowUpManager:
         raw = self._cfg("other_bot_ids", [])
         if isinstance(raw, str):
             raw = re.split(r"[,，\s]+", raw.strip())
+        if isinstance(raw, (tuple, set)):
+            raw = list(raw)
         if not isinstance(raw, list):
             return set()
         return {str(x).strip() for x in raw if str(x).strip()}

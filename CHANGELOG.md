@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.13.5 (2026-12-26)
+修复测试套件中一处基于墙钟 sleep 猜测的时序竞态（功能代码与 v0.13.4 一致）。
+
+- `test_late_reply_after_timeout_recovers_chain_and_no_double_count` 与 `test_late_token_not_resurrected_after_direct_bot_cancel` 原先使用固定 `sleep(0.06)` 猜测超时任务完成时点，在全量测试高负载下偶发提前读取状态失败；现改为基于 `asyncio.Queue`/`wait_for` 的事件驱动同步，严格等到 `_late_attempts` 已登记且 `pending` 清空后再断言，零墙钟猜测。
+- 补齐 WebUI 在插件刚重载、懒加载管理器尚未实例化时的兜底 `bot_filter` 显示（直接读取当前 `other_bot_ids` 数量，不再短暂显示 0），并让名单读取兼容 `tuple`/`set` 可迭代类型；
+- 运行时核心功能与 `v0.13.4`（续聊窗口严格继承 `other_bot_ids`）一致；直接发布 `0.13.5` 取代 `v0.13.4` 的版本标识，不改写已推送的历史 tag。
+
 ## 0.13.4 (2026-12-26)
 续聊退避窗口内部强制继承 `other_bot_ids` 过滤，严格不动用户名单。
 
