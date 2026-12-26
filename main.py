@@ -187,7 +187,7 @@ except ImportError:  # 兼容测试直接 import main 的场景
 decide_answers = decide_legacy
 
 PLUGIN_NAME = "astrbot_plugin_attention_gate"
-VERSION = "0.14.3"
+VERSION = "0.14.4"
 LOG = f"[{PLUGIN_NAME}]"
 
 DEFAULT_JEV_URL = "https://api.typesafe.ai/v1"
@@ -2541,8 +2541,35 @@ class AttentionGatePlugin(Star):
             return False
         return False
 
+    def _touch_unified_cooldown(self, group_id: str, *, reset: bool = False) -> None:
+        """主动门控与续聊共用 cooldown_until：滚动续聊期间顺延，窗口收尾时重置为完整周期。"""
+
+        if not group_id:
+            return
+        try:
+            sec = max(0, _as_int(self._cfg("cooldown_seconds", 120), 120, 0))
+            now = time.time()
+            state = self._state(group_id)
+            cur = _as_float(state.get("cooldown_until"), 0.0)
+            target = (now + sec) if reset else max(cur, now + sec)
+            state["cooldown_until"] = target
+            if reset:
+                logger.info(
+                    "%s 续聊窗口结束，重置主动/续聊统一冷却: group=%s cooldown_s=%s",
+                    LOG,
+                    group_id,
+                    sec,
+                )
+        except Exception:  # noqa: BLE001
+            pass
+
     def _followup_log(self, group_id: str, payload: dict[str, Any]) -> None:
         event_name = str(payload.get("event") or "")
+        if event_name in ("open_window", "followup_sent", "followup_late_recovered", "chain_limit"):
+            self._touch_unified_cooldown(group_id, reset=False)
+        elif event_name == "close_window":
+            if str(payload.get("reason") or "") != "shutdown":
+                self._touch_unified_cooldown(group_id, reset=True)
         fields = " ".join(f"{k}={v}" for k, v in payload.items() if k != "event")
         if event_name in ("judge", "chain_limit", "followup_sent", "followup_late_recovered", "close_window"):
             logger.info("%s 续聊窗口 %s: group=%s %s", LOG, event_name, group_id, fields)
@@ -4199,6 +4226,8 @@ class AttentionGatePlugin(Star):
         if not text:
             return
         state = self._state(group_id)
+        if fu_token:
+            self._touch_unified_cooldown(group_id, reset=False)
         target = str(event.get_extra(TRIGGER_TARGET_EXTRA) or "").strip()
         if target:
             state["sent_targets"].append(target)
@@ -4388,8 +4417,14 @@ class AttentionGatePlugin(Star):
             "trace_id": trace_id,
             **self._pool_ledger_fields(event),
         }
-        if not act:
-            self._restore_active_candidate_cooldown(event)
+        cooldown_blocked = self._in_cooldown(state, time.time())
+        if not act or cooldown_blocked:
+            if cooldown_blocked:
+                reason = f"unified_cooldown({reason})"
+                ledger["reason"] = reason
+                ledger["act"] = False
+            else:
+                self._restore_active_candidate_cooldown(event)
             ledger["action"] = "candidate_reject"
             store = self._traces()
             if store is not None and trace_id:

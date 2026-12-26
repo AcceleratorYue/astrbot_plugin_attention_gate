@@ -359,7 +359,7 @@ class FollowUpManager:
         return parse_backoff(self._cfg("followup_backoff_seconds", DEFAULT_BACKOFF))
 
     def max_rounds(self) -> int:
-        return max(1, min(20, _as_int(self._cfg("followup_max_chain_rounds", 4), 4)))
+        return max(1, min(20, _as_int(self._cfg("followup_max_chain_rounds", 3), 3)))
 
     def max_chain_seconds(self) -> float:
         val = _as_float(self._cfg("followup_max_chain_seconds", 900), 900.0)

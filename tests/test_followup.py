@@ -31,6 +31,55 @@ def _rec(mid: str, content: str, sender: str = "群友A", sid: str = "111", kind
     }
 
 
+class UnifiedCooldownTests(unittest.TestCase):
+    def _plugin(self):
+        from main import AttentionGatePlugin
+        p = object.__new__(AttentionGatePlugin)
+        p.config = {"cooldown_seconds": 360, "followup_max_chain_rounds": 3}
+        p._states = {}
+        return p
+
+    def test_unified_cooldown_extends_during_chain_and_resets_on_finish(self) -> None:
+        import time as _t
+        p = self._plugin()
+        now = _t.time()
+        # 1. open_window pushes cooldown out to full 360s
+        p._followup_log("g1", {"event": "open_window", "gen": 1})
+        cu = p._state("g1")["cooldown_until"]
+        self.assertGreaterEqual(cu, now + 355)
+        self.assertTrue(p._in_cooldown(p._state("g1"), _t.time()))
+
+        # 2. even if old cooldown nearly expired mid-chain, followup_sent extends it again
+        p._state("g1")["cooldown_until"] = _t.time() + 1
+        p._followup_log("g1", {"event": "followup_sent", "depth": 1, "gen": 1})
+        self.assertGreaterEqual(p._state("g1")["cooldown_until"], _t.time() + 355)
+
+        # 3. window closes (3-round chain end OR three segments never triggered -> window_finished):
+        # reset cooldown to FULL new cycle from close time, not leaving tiny leftover
+        p._state("g1")["cooldown_until"] = _t.time() + 2
+        p._followup_log("g1", {"event": "close_window", "reason": "window_finished"})
+        self.assertGreaterEqual(p._state("g1")["cooldown_until"], _t.time() + 355)
+        self.assertTrue(p._in_cooldown(p._state("g1"), _t.time()))
+
+    def test_shutdown_close_does_not_extend_cooldown_and_max_rounds_defaults_3(self) -> None:
+        p = self._plugin()
+        p.config["followup_max_chain_rounds"] = None
+        p._state("g2")["cooldown_until"] = 123.0
+        p._followup_log("g2", {"event": "close_window", "reason": "shutdown"})
+        self.assertEqual(p._state("g2")["cooldown_until"], 123.0)
+        # manager fallback default 3 when config missing
+        import followup as _fu
+        p2 = p.config
+        p2.pop("followup_max_chain_rounds", None)
+        mgr = _fu.FollowUpManager(cfg=lambda k, d=None: p2.get(k, d), judge_fn=None, reply_fn=None)
+        self.assertEqual(mgr.max_rounds(), 3)
+
+    def test_schema_default_chain_rounds_is_3(self) -> None:
+        from pathlib import Path as _P
+        sc = json.loads((_P(__file__).resolve().parents[1] / "_conf_schema.json").read_text(encoding="utf-8"))
+        self.assertEqual(sc["followup_max_chain_rounds"]["default"], 3)
+
+
 class FollowUpFunctionTests(unittest.TestCase):
     def test_parse_backoff_variants(self) -> None:
         self.assertEqual(fu.parse_backoff([30, 60, 90]), [30.0, 60.0, 90.0])

@@ -509,8 +509,8 @@
   "followup_max_chain_rounds": {
     "description": "【续聊窗口】最大连续自动跟进轮数",
     "type": "int",
-    "default": 4,
-    "hint": "未经 @/引用触发的连续自动跟进最多连跟几轮，到顶自然闭嘴，防止无限接话（默认 4）"
+    "default": 3,
+    "hint": "未经 @/引用触发的连续自动跟进最多连跟几轮，到顶自然闭嘴，防止无限接话（默认 3）"
   },
   "followup_max_chain_seconds": {
     "description": "【续聊窗口】连续自动跟进最长总时长（秒）",
