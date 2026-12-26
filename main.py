@@ -187,7 +187,7 @@ except ImportError:  # 兼容测试直接 import main 的场景
 decide_answers = decide_legacy
 
 PLUGIN_NAME = "astrbot_plugin_attention_gate"
-VERSION = "0.14.4"
+VERSION = "0.14.5"
 LOG = f"[{PLUGIN_NAME}]"
 
 DEFAULT_JEV_URL = "https://api.typesafe.ai/v1"
@@ -4417,14 +4417,22 @@ class AttentionGatePlugin(Star):
             "trace_id": trace_id,
             **self._pool_ledger_fields(event),
         }
-        cooldown_blocked = self._in_cooldown(state, time.time())
-        if not act or cooldown_blocked:
-            if cooldown_blocked:
+        # 区分「本候选自己在送 Jev 前预占的冷却」与「外部续聊/窗口推后的统一冷却」：
+        # 只有 cooldown_until 与本候选预留值不同（被外部改写）且仍未过期时，才算外部冷却生效。
+        reserved_cool = _as_float(payload.get("cooldown_reserved_until"), -1.0)
+        cur_cool = _as_float(state.get("cooldown_until"), 0.0)
+        external_cooldown_blocked = (
+            cur_cool > time.time()
+            and (reserved_cool < 0 or abs(cur_cool - reserved_cool) > 1e-6)
+        )
+        if not act or external_cooldown_blocked:
+            if external_cooldown_blocked:
                 reason = f"unified_cooldown({reason})"
                 ledger["reason"] = reason
                 ledger["act"] = False
-            else:
-                self._restore_active_candidate_cooldown(event)
+            # _restore 内部已有保护：若 current != reserved 会自动保留外部冷却只标记 restored，
+            # 若 current == reserved（自己预占）则正常回滚到 prev 并清理 pending。
+            self._restore_active_candidate_cooldown(event)
             ledger["action"] = "candidate_reject"
             store = self._traces()
             if store is not None and trace_id:

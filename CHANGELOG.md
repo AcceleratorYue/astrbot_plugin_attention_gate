@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.14.5 (2026-12-26)
+紧急修复 0.14.4 引入的「自预占冷却自锁」导致主动回复全部无法触发的问题。
+
+### 问题根因（线上证据：0.14.4 上线后 18:02–19:00 主动回复 0 次）
+- 主动候选在送 Jev 判定**之前**会先把 `cooldown_until` 预占为 `now + cooldown_seconds`（判否再回滚）；
+- 0.14.4 在 `_send_gate_active_judge`（延迟 Jev 返回后）直接判断 `cooldown_until > now`，**把本候选自己预占的冷却误判成了外部续聊刷新的冷却**，导致所有走延迟判定的 `act=True` 主动回复 100% 被拦下；
+- 同时 0.14.4 在命中该判断时特意跳过了 `_restore_active_candidate_cooldown`（不回滚预占），于是每次候选的预占冷却永不释放，下一次候选又把截止时间推到新的 `now + cooldown_seconds`，形成**自我无限续杯的永久冷却锁**；
+- 附带问题：冷却期间本就被 `act=False` 拒绝的低分候选理由也被加前缀改写成 `unified_cooldown(local_gate_low(...))`，污染了台账原因。
+
+### 修复
+- 通过对比 `cooldown_until` 与本候选预留标记 `payload["cooldown_reserved_until"]` 区分内外：只有 `cur > now` 且 `abs(cur - reserved) > 1e-6`（或预留标记缺失）时才认定是**外部续聊/窗口推后的冷却**并拦截；
+- 本候选自己预占的冷却（`cur == reserved`）**正常放行 `act=True` 派发**；
+- 拦截分支统一调用宿主原有 `_restore_active_candidate_cooldown(event)`——其内部原生保护逻辑（`current != reserved` 时不回滚、只标记 restored）会自动保留外部推后的冷却，而自己预占被拒时会正常回滚释放预占并清理 pending，不会再自锁；
+- 正常 `act=False` 拒绝理由保持原文，不再加 `unified_cooldown` 前缀。
+
+### 测试
+新增延迟判定分支级回归测试三件套：自己预占冷却下 `act=True` 必须正常进入 `_commit_active_dispatch` 并成功派发；外部冷却推后（与 reserved 不同）下拦截且保留外部冷却值不回滚；`act=False` 理由不被改写且预占正常回滚。全量测试通过（确认退出码为 0），ruff 通过。
+
 ## 0.14.4 (2026-12-26)
 续聊与主动回复统一冷却（防滚雪球），最大续聊链轮数默认收敛为 3。
 

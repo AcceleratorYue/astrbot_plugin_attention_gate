@@ -31,6 +31,91 @@ def _rec(mid: str, content: str, sender: str = "群友A", sid: str = "111", kind
     }
 
 
+class DelayedJudgeCooldownRegressionTests(unittest.IsolatedAsyncioTestCase):
+    def _make(self, *, reserved_offset=360.0, external_offset=None, act=True, reason="semantic:score(2.10>=1.65)"):
+        import time as _t
+
+        from main import ACTIVE_CANDIDATE_EXTRA, AttentionGatePlugin
+        now = _t.time()
+        reserved = now + reserved_offset
+        prev = now - 100.0  # already expired before candidate
+        st = {"cooldown_until": (now + external_offset if external_offset is not None else reserved)}
+        extra = {
+            ACTIVE_CANDIDATE_EXTRA: {
+                "group_id": "g1", "message_id": "m1",
+                "cooldown_prev": prev, "cooldown_reserved_until": reserved,
+                "pending_id": "p1",
+            }
+        }
+
+        class FakeEvent:
+            def get_extra(self, k, default=None):
+                return extra.get(k, default)
+            def set_extra(self, k, v):
+                extra[k] = v
+            def get_group_id(self):
+                return "g1"
+            def get_sender_id(self):
+                return "u1"
+
+        p = object.__new__(AttentionGatePlugin)
+        p.config = {"cooldown_seconds": 360, "mode": "enforce"}
+        p._states = {"g1": st}
+        p._state("g1")["active_candidate_pending"] = {"id": "p1", "reserved_until": reserved, "prev": prev, "at": now}
+        committed = []
+        ledgers = []
+
+        async def fake_judge(*a, **kw):
+            return act, reason, {"decision": {"action": "reply" if act else "silence", "score": 2.1 if act else 0.2}}
+
+        async def fake_commit(*a, **kw):
+            committed.append(True)
+            st["cooldown_until"] = _t.time() + 360
+            return ("prompt", "pid")
+
+        p._find_buffer_record = lambda g, mid: {"message_id": "m1", "sender_name": "甲", "sender_id": "u1", "content": "hi"}
+        p._judge = fake_judge
+        p._commit_active_dispatch = fake_commit
+        p._ledger = lambda r: ledgers.append(r)
+        p._trace_event = lambda *a, **kw: None
+        p._traces = lambda: None
+        p._decision_policy = lambda: {}
+        p._pool_ledger_fields = lambda e: {}
+
+        class FakeReq:
+            prompt = ""
+
+        return p, FakeEvent(), FakeReq(), committed, ledgers, st, extra
+
+    async def test_self_reserved_cooldown_does_not_block_act_true(self) -> None:
+        # 本候选自己预占的冷却（cooldown_until == reserved）必须正常放行，不能自锁！
+        p, ev, req, committed, ledgers, st, extra = self._make(reserved_offset=360.0, external_offset=None, act=True)
+        ok = await p._send_gate_active_judge(ev, req, None)
+        self.assertTrue(ok)
+        self.assertEqual(len(committed), 1)
+        self.assertEqual(ledgers[-1]["action"], "candidate_dispatch")
+        self.assertGreater(st["cooldown_until"], time.time())
+
+    async def test_external_followup_cooldown_blocks_and_keeps_external_value(self) -> None:
+        # 续聊在 Jev 判定期间把冷却推得更远（与 reserved 不同）：才应当拦截，且保留外部冷却值
+        p, ev, req, committed, ledgers, st, extra = self._make(reserved_offset=360.0, external_offset=600.0, act=True)
+        before_cool = st["cooldown_until"]
+        ok = await p._send_gate_active_judge(ev, req, None)
+        self.assertFalse(ok)
+        self.assertEqual(len(committed), 0)
+        self.assertAlmostEqual(st["cooldown_until"], before_cool, places=3)  # 没被回滚成 prev=0
+        self.assertTrue(ledgers[-1]["reason"].startswith("unified_cooldown("))
+        self.assertFalse(ledgers[-1]["act"])
+
+    async def test_normal_act_false_keeps_original_reason_not_prefixed(self) -> None:
+        # 在冷却期间本身 low score 拒绝的候选，reason 不能被改写成 unified_cooldown 污染台账
+        p, ev, req, committed, ledgers, st, extra = self._make(reserved_offset=360.0, external_offset=None, act=False, reason="local_gate_low(0.01<0.04)")
+        ok = await p._send_gate_active_judge(ev, req, None)
+        self.assertFalse(ok)
+        self.assertEqual(ledgers[-1]["reason"], "local_gate_low(0.01<0.04)")
+        self.assertLess(st["cooldown_until"], time.time())
+
+
 class UnifiedCooldownTests(unittest.TestCase):
     def _plugin(self):
         from main import AttentionGatePlugin
