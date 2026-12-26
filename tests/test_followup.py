@@ -69,6 +69,28 @@ class FollowUpFunctionTests(unittest.TestCase):
         self.assertEqual(len(kept), 2)
         self.assertLess(len(text), 600)
 
+    def test_judge_prompt_anti_bot_loop_rules_generic_and_tag_marker(self) -> None:
+        sysp, _ = fu.build_judge_prompts(bot_names=["测试机器人"], bot_text="hi", batch_text="x")
+        # 保留原有人味接话 4 条规则，同时包含防互刷 5 类特征
+        self.assertIn("1. 即使没有 @ 或引用", sysp)
+        self.assertIn("4. 拿不准、可回可不回时，默认判 false", sysp)
+        for kw in ("防 Bot 互刷", "互相引用", "换主语复读", "委员会", "旁白", "接龙", "运行状态", "Error code"):
+            self.assertIn(kw, sysp)
+        # 通用去个人化：不含本机特定昵称
+        for personal in ("星澜", "澜澜", "烧鲸", "拾一"):
+            self.assertNotIn(personal, sysp)
+        # [回我] 标记只对明确指向本机器人的消息添加
+        batch = [
+            _rec("m1", "普通聊天", "甲", "111", "none"),
+            {"message_id": "m2", "sender_name": "乙", "sender_id": "222", "content": "是在说你", "ts": 1700000001, "presence": {"kind": "direct_bot", "at_bot": True, "quoted_bot": False}},
+            {"message_id": "m3", "sender_name": "丙", "sender_id": "333", "content": "引用你", "ts": 1700000002, "presence": {"kind": "quote_same", "at_bot": False, "quoted_bot": True}},
+        ]
+        text, _ = fu.format_batch_lines(batch)
+        lines = text.splitlines()
+        self.assertNotIn("[回我]", lines[0])
+        self.assertIn("[回我]", lines[1])
+        self.assertIn("[回我]", lines[2])
+
     def test_prompts_contain_bot_text_and_names(self) -> None:
         sysp, usr = fu.build_judge_prompts(
             bot_names=["星澜", "澜澜"], bot_text="这么问反倒更可疑了", batch_text="[19:00 维C] 我又不是人工智能"

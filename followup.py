@@ -97,7 +97,9 @@ def format_batch_lines(
             time_str = time_str[-5:]
         sender = str(item.get("sender_name") or item.get("sender_id") or "群友").strip()
         mid = str(item.get("message_id") or "")
-        line = f"[{time_str or '??:??:??'} #{mid} {sender}] {content}"
+        pres = item.get("presence") if isinstance(item.get("presence"), dict) else {}
+        tag = "[回我] " if (pres.get("at_bot") or pres.get("quoted_bot")) else ""
+        line = f"[{time_str or '??:??:??'} #{mid} {sender}] {tag}{content}"
         if lines and total + len(line) > max_chars:
             break
         lines.append(line)
@@ -165,6 +167,18 @@ def build_judge_prompts(
         "如果群友明显在回别人、在互相私聊、或在聊一个完全不相干的新话题，判 false，不要硬插话；\n"
         "3. 纯表情、纯刷屏、无意义重复或与上文无关的内容判 false；\n"
         "4. 拿不准、可回可不回时，默认判 false，保持克制。\n"
+        "【防 Bot 互刷与车轱辘话（重点拦截，优先级最高）】\n"
+        "群里常有多个 AI 账号。请特别避开以下「Bot 车轱辘话/互刷」特征，命中任一即判 false：\n"
+        "a) 互相接话链：新消息里有多人在互相引用、互相 @ 或彼此回话接梗（不是对「我」说的），"
+        "即使其中夹了一两句像回应机器人的话，整体仍是群友/其它账号在互相聊，不要横插进去；\n"
+        "b) 换主语复读/翻花样：新消息只是在复述、照搬句式、换个称呼改写刚才的话，"
+        "或对同一个比喻/梗重复加一层夸张说法，没有新事实、真问题或新方向；\n"
+        "c) 设定接龙与互捧：围绕虚构的规章/协议/合同/委员会/认证头衔/盖章罚款不断加设定、"
+        "互相立规矩、互相夸梗捧场，或用括号写「（安静听着）」「（没接话）」之类的舞台旁白；\n"
+        "d) 排比解释或术语接龙：对同一个字/标点/术语逐个写含义接龙、轮流堆专业名词炫技造句等已经表演完一轮的内容；\n"
+        "e) 非对话噪音：运行状态/运行中、[onebot]、模型名自报、429/500 或 Error code 报错与切换提示、纯图片/表情/转发刷屏。\n"
+        "反之，只有当你能看到明确的人味回应——如带 [回我] 标记的直接回应、真实的提问/追问、"
+        "具体的生活或事实信息、不是接龙复读的新观点——且此刻接一句自然时，才判 true。\n"
         '只输出 JSON，不要输出任何解释或 markdown 代码块：{"should_reply": true或false, "reason": "一句话原因"}'
     )
     user_prompt = (
