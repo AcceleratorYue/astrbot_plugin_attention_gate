@@ -14,7 +14,7 @@
 - 判别失败、超时、输出无法解析一律 **fail-silent（不接）**；
 - 窗口期间有人 @/引用/喊唤醒词找机器人 → 立即取消窗口，让位给主线；
 - 窗口激活期间由主插件暂停旧的 Jev 主动插话判定，避免两套逻辑双头抢话；
-- 默认严格过滤现有 ``other_bot_ids`` 与 ``followup_ignore_uids``（由使用者配置决定）。
+- ``other_bot_ids`` 名单内账号在续聊判别中以 ``[Bot]`` 标签完整入流（避免物理过滤造成互刷现场信息失真），``followup_ignore_uids`` 仍过滤。
 """
 
 from __future__ import annotations
@@ -104,12 +104,14 @@ def format_batch_lines(
         sender = str(item.get("sender_name") or item.get("sender_id") or "群友").strip()
         mid = str(item.get("message_id") or "")
         pres = item.get("presence") if isinstance(item.get("presence"), dict) else {}
+        tags = ""
+        if item.get("is_other_bot"):
+            tags += "[Bot]"
         if item.get("at_other"):
-            tag = "[回别人] "
+            tags += "[回别人]"
         elif pres.get("at_bot") or pres.get("quoted_bot"):
-            tag = "[回我] "
-        else:
-            tag = ""
+            tags += "[回我]"
+        tag = (tags + " ") if tags else ""
         line = f"[{time_str or '??:??:??'}{rel_str} #{mid} {sender}] {tag}{content}"
         if lines and total + len(line) > max_chars:
             break
@@ -190,7 +192,8 @@ def build_judge_prompts(
         "【判 false（满足任一即拦截）】\n"
         "1. 别人正在互相聊 / 发话者未讲完自己的话：新消息主要在互相引用、互相 @ 别人或彼此接梗；"
         "或是某人在连续补充叙述他自己刚才那段故事/对局（连续独白，不是在接本机器人的话，别打断他）；"
-        "或只是无钩子语气词、「6」式刷屏。\n"
+        "或只是无钩子语气词、「6」式刷屏；若一段里主要是多个标注 [Bot] 的账号在互相评论、接梗或刷屏，"
+        "即便中间夹杂个别未标 [Bot] 的孤图或短句，也属于 Bot 互刷现场，判 false。\n"
         "2. 附和、复读与元评论：换词附和/同意并复述（如“你说得对，…”照搬上句）、换词序复读；"
         "对上一句措辞口气、画风反差、潜台词的点评赏析（元评论，如“这话说得…”“X约等于Y”）；"
         "虚构规章/协议/委员会/认证头衔/盖章罚款的设定接龙与互捧；一字多义或术语排比接龙；"
@@ -211,7 +214,8 @@ def build_judge_prompts(
         "4. 涉及本机器人的问题或开放有趣的问题：问题直接涉及本机器人（如问“这是新猫吗”），或是开放有趣、能让人想答的问题（如开放选择题）。\n"
         "\n"
         "输入标记说明：行内“上句后+Xs”是该消息距机器人上句发出的秒数；[回我] 表示 @ 或引用了本机器人；"
-        "[回别人] 表示该消息主要在回复其他群友（供你理解指代，若你接上它会是在跟那个人说话则判 false）。"
+        "[回别人] 表示该消息主要在回复其他群友（供你理解指代，若你接上它会是在跟那个人说话则判 false）；"
+        "[Bot] 表示该行发言者是名单内的其它 AI 机器人（完整保留给你看清真实互刷现场，不要把 Bot 间的接梗当成邀请）。"
         "【此前背景】是本窗口前几档已出现但未触发回复的旧消息，仅供理解上下文指代，重点判断【本次新消息】。\n"
         '只输出 JSON，不要输出任何解释或 markdown 代码块：{"should_reply": true或false, "reason": "一句话原因"}'
     )
@@ -291,6 +295,7 @@ class FollowUpManager:
             "followup_sent": 0,
             "cancel_direct_bot": 0,
             "bot_messages_filtered": 0,
+            "bot_messages_tagged": 0,
         }
 
     # ---------------- 配置读取 ----------------
@@ -379,7 +384,7 @@ class FollowUpManager:
         return {
             "stats": dict(self.stats),
             "sessions": sessions,
-            "bot_filter": {"other_bot_ids_count": len(self.other_bot_ids())},
+            "bot_filter": {"other_bot_ids_count": len(self.other_bot_ids()), "tagged_count": int(self.stats.get("bot_messages_tagged", 0))},
         }
 
     # ---------------- 外部事件入口 ----------------
@@ -401,22 +406,23 @@ class FollowUpManager:
         is_direct: bool = False,
         excluded: bool = False,
         at_other: bool = False,
+        other_bot: bool = False,
         umo: str = "",
         event: Any = None,
     ) -> None:
-        """收集群消息：@/引用/唤醒词立即让位；屏蔽名单不进缓存；激活窗口收进当前批次。"""
+        """收集群消息：@/引用/唤醒词让位；名单 Bot 标注 [Bot] 入流而非剔除；激活窗口收进当前批次。"""
 
         group_id = str(group_id or "")
         if not group_id:
             return
         s = self._sessions.get(group_id)
-        # 严格继承 other_bot_ids：名单内账号既不进缓存，也不触发窗口让位取消；
-        # 未列入 other_bot_ids 的账号一律不做任何特殊拦截。
-        if self.other_bot_ids() and str(record.get("sender_id") or "").strip() in self.other_bot_ids():
-            if s is not None and s.get("active"):
-                self.stats["bot_messages_filtered"] += 1
-            return
-        if is_direct:
+        # other_bot_ids 名单内账号不再物理剔除（防互刷现场信息失真），以 [Bot] 标签完整入流，
+        # 但仍不触发窗口让位取消；名单内容与主门控拦截完全不变。
+        in_other_bots = bool(other_bot) or (
+            bool(self.other_bot_ids())
+            and str(record.get("sender_id") or "").strip() in self.other_bot_ids()
+        )
+        if is_direct and not in_other_bots:
             if s is not None and s.get("active"):
                 self.stats["cancel_direct_bot"] += 1
                 self.cancel(group_id, reason="direct_bot")
@@ -439,7 +445,10 @@ class FollowUpManager:
             "ts": _as_float(record.get("ts"), self._now()),
             "presence": record.get("presence") if isinstance(record.get("presence"), dict) else {},
             "at_other": bool(at_other),
+            "is_other_bot": bool(in_other_bots),
         }
+        if in_other_bots:
+            self.stats["bot_messages_tagged"] = int(self.stats.get("bot_messages_tagged", 0)) + 1
         buf = s.setdefault("buffer", [])
         buf.append(item)
         if len(buf) > 80:

@@ -781,7 +781,8 @@
     // 续聊面板
     var bf = fu.bot_filter || {};
     var bfCount = bf.other_bot_ids_count != null ? bf.other_bot_ids_count : 0;
-    setText("fu-bot-filter-info", "已继承 other_bot_ids 过滤：当前名单 " + bfCount + " 个账号（名单内消息不进缓存也不让位关窗，本进程窗口内已拦截 " + num(fuStat.bot_messages_filtered) + " 条；未列入名单的账号不受影响）");
+    var taggedCount = bf.tagged_count != null ? bf.tagged_count : num(fuStat.bot_messages_tagged);
+    setText("fu-bot-filter-info", "完整信息流 [Bot] 标注：other_bot_ids 当前 " + bfCount + " 个账号（名单内 Bot 发言不再物理剔除，统一打 [Bot] 标签保留给判别模型看互刷现场，仍不让位关窗；本进程已标注入流 " + taggedCount + " 条）");
     var fuOn = fc.enabled !== false;
     setText("fu-state-pill", fuOn ? "已开启" : "已关闭");
     $("fu-state-pill").className = "pill " + (fuOn ? "on" : "off");

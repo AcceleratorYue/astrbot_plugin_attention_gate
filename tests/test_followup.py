@@ -531,7 +531,7 @@ class FollowUpManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(mgr.is_active("g1"))
         self.assertEqual(mgr.stats["followup_sent"], 0)
 
-    async def test_inherits_other_bot_ids_internally_and_never_cancels_on_bot(self) -> None:
+    async def test_other_bot_ids_tagged_not_dropped_and_never_cancels(self) -> None:
         cfg_dict = {"followup_backoff_seconds": [30, 60, 90], "other_bot_ids": ["900001"]}
         clock = FakeClock()
         mgr = fu.FollowUpManager(
@@ -543,11 +543,16 @@ class FollowUpManagerTests(unittest.IsolatedAsyncioTestCase):
         )
         mgr.on_bot_sent("g1", "开场", ts=clock.now(), is_proactive=True, umo="u")
         mgr.on_user_message("g1", _rec("b1", "名单内bot发言", "BotA", "900001"), excluded=False)
-        self.assertEqual(mgr.session("g1")["buffer"], [])
-        self.assertEqual(mgr.stats["bot_messages_filtered"], 1)
-        mgr.on_user_message("g1", _rec("b2", "@星澜 在吗", "BotA", "900001"), is_direct=True)
+        buf = mgr.session("g1")["buffer"]
+        self.assertEqual(len(buf), 1)
+        self.assertTrue(buf[0]["is_other_bot"])
+        self.assertEqual(mgr.stats["bot_messages_tagged"], 1)
+        # 名单内 Bot 即便 is_direct=True 也不让位关窗，且消息仍标注进流
+        mgr.on_user_message("g1", _rec("b2", "BotA的消息", "BotA", "900001"), is_direct=True)
         self.assertTrue(mgr.is_active("g1"))
-        self.assertEqual(mgr.session("g1")["buffer"], [])
+        self.assertEqual(len(mgr.session("g1")["buffer"]), 2)
+        # 名单内容未被修改
+        self.assertEqual(cfg_dict["other_bot_ids"], ["900001"])
         await mgr.shutdown()
 
     async def test_unlisted_accounts_not_specially_filtered_and_live_list_update(self) -> None:
@@ -569,11 +574,27 @@ class FollowUpManagerTests(unittest.IsolatedAsyncioTestCase):
         mgr.on_bot_sent("g1", "开场", ts=clock.now(), is_proactive=True, umo="u")
         mgr.on_user_message("g1", _rec("ok1", "质检通过账号的发言", "某Bot昵称", "777777"), excluded=False)
         self.assertEqual(len(mgr.session("g1")["buffer"]), 1)
+        self.assertFalse(mgr.session("g1")["buffer"][0]["is_other_bot"])
         await asyncio.sleep(0.02)
         self.assertEqual(judged_batches[0], ["质检通过账号的发言"])
         cfg_dict["other_bot_ids"] = ["900001", "777777"]
-        await mgr.shutdown()
+        self.assertEqual(mgr.other_bot_ids(), {"900001", "777777"})
         self.assertEqual(cfg_dict["other_bot_ids"], ["900001", "777777"])
+        await mgr.shutdown()
+
+    def test_bot_tag_in_format_and_prompt(self) -> None:
+        txt, _ = fu.format_batch_lines([
+            {"ts": 1000, "message_id": "1", "sender_name": "B", "content": "刷屏", "is_other_bot": True},
+            {"ts": 1001, "message_id": "2", "sender_name": "C", "content": "回人", "is_other_bot": True, "at_other": True},
+        ], bot_ts=990)
+        lines = txt.splitlines()
+        self.assertIn("[Bot] 刷屏", lines[0])
+        self.assertIn("[Bot][回别人]", lines[1])
+        sysp, _ = fu.build_judge_prompts(bot_names=["测试机器人"], bot_text="hi", batch_text="x")
+        self.assertIn("[Bot]", sysp)
+        self.assertIn("Bot 互刷现场", sysp)
+        for personal in ("星澜", "澜澜", "烧鲸"):
+            self.assertNotIn(personal, sysp)
 
     async def test_judge_exception_is_fail_silent(self) -> None:
         mgr, clock, judge_calls, reply_calls, logs = self._make_manager()
