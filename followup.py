@@ -223,6 +223,8 @@ class FollowUpManager:
         self._now = now_func or time.time
         self._sessions: dict[str, dict[str, Any]] = {}
         self._gen_counter = 0
+        # 等待发出超时后尚未收到 after_message_sent 的投递 token（有界 TTL，可一次性补记）
+        self._late_attempts: dict[str, dict[str, Any]] = {}
         self.stats: dict[str, int] = {
             "windows_opened": 0,
             "windows_closed": 0,
@@ -391,11 +393,74 @@ class FollowUpManager:
                 s["last_fu_text"] = text[:1000]
                 s["last_fu_ts"] = ts
                 pending["event"].set()
+                self._late_attempts.pop(fu_token, None)
+            else:
+                self._handle_late_followup_token(group_id, fu_token, text, ts)
             return
 
         if not is_proactive and not self.after_main_reply():
             return
         self._start_session(group_id, text, ts, umo, event)
+
+    def _handle_late_followup_token(
+        self, group_id: str, fu_token: str, text: str, ts: float
+    ) -> None:
+        """超时后模型才慢吞吞发出回复时，一次性补记并重新开启续链。"""
+
+        entry = self._late_attempts.pop(fu_token, None)
+        if not entry or entry.get("group_id") != group_id or not text:
+            return
+        if not self.enabled() or self._is_quiet(group_id):
+            return
+        now = self._now()
+        ttl = max(180.0, self.reply_timeout())
+        if now - _as_float(entry.get("expired_at"), now) > ttl:
+            self._emit(group_id, {"event": "late_followup_expired", "depth": entry.get("depth")})
+            return
+        next_depth = int(entry.get("depth") or 1)
+        self.stats["followup_sent"] += 1
+        # 若当前已有另一笔更新投递正在等待发出，不抢占它，仅更新最新发言基线
+        cur = self._sessions.get(group_id)
+        if cur is not None and cur.get("active") and cur.get("pending") is not None:
+            cur["bot_text"] = text[:1000]
+            cur["last_fu_text"] = text[:1000]
+            self._emit(group_id, {"event": "followup_late_sent_while_busy", "depth": next_depth})
+            return
+        chain_started = _as_float(entry.get("chain_started_at"), now)
+        if next_depth > self.max_rounds() or (now - chain_started) > self.max_chain_seconds():
+            self._emit(group_id, {"event": "chain_limit", "depth": next_depth, "late": True})
+            return
+        umo = str(entry.get("umo") or (cur.get("umo") if cur else "") or "")
+        self._emit(
+            group_id,
+            {"event": "followup_late_recovered", "depth": next_depth},
+        )
+        self._start_session(
+            group_id,
+            text[:1000],
+            ts or now,
+            umo,
+            None,
+            chain_depth=next_depth,
+            chain_started_at=chain_started,
+        )
+
+    def _prune_late_attempts(self) -> None:
+        now = self._now()
+        ttl = max(300.0, self.reply_timeout() * 2)
+        stale = [
+            k for k, v in self._late_attempts.items()
+            if now - _as_float(v.get("expired_at"), now) > ttl
+        ]
+        for k in stale:
+            self._late_attempts.pop(k, None)
+        if len(self._late_attempts) > 32:
+            keys = sorted(
+                self._late_attempts,
+                key=lambda k: self._late_attempts[k].get("expired_at", 0),
+            )
+            for k in keys[: len(keys) - 32]:
+                self._late_attempts.pop(k, None)
 
     def _start_session(
         self,
@@ -404,6 +469,9 @@ class FollowUpManager:
         ts: float,
         umo: str,
         event: Any,
+        *,
+        chain_depth: int = 0,
+        chain_started_at: float | None = None,
     ) -> None:
         if self.respect_quiet() and self._is_quiet(group_id):
             self.cancel(group_id, reason="quiet_hours")
@@ -425,8 +493,8 @@ class FollowUpManager:
             "gen": gen,
             "active": True,
             "task": None,
-            "chain_started_at": ts or self._now(),
-            "chain_depth": 0,
+            "chain_started_at": chain_started_at or ts or self._now(),
+            "chain_depth": int(chain_depth or 0),
             "bot_text": bot_text[:1000],
             "bot_ts": ts,
             "buffer": [],
@@ -461,6 +529,10 @@ class FollowUpManager:
         task = s.get("task")
         if task is not None and task is not asyncio.current_task() and not task.done():
             task.cancel()
+        for tok in [
+            k for k, v in self._late_attempts.items() if v.get("group_id") == group_id
+        ]:
+            self._late_attempts.pop(tok, None)
         self.stats["windows_closed"] += 1
         self._emit(group_id, {"event": "close_window", "reason": reason or "cancel"})
         return True
@@ -657,6 +729,14 @@ class FollowUpManager:
                         await asyncio.wait_for(sent_ev.wait(), timeout=self.reply_timeout())
                     except asyncio.TimeoutError:
                         sent_ok = False
+                        self._late_attempts[token] = {
+                            "group_id": group_id,
+                            "umo": str(s.get("umo") or ""),
+                            "depth": next_depth,
+                            "chain_started_at": s.get("chain_started_at"),
+                            "expired_at": self._now(),
+                        }
+                        self._prune_late_attempts()
                     except asyncio.CancelledError:
                         raise
                     finally:

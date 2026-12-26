@@ -331,6 +331,118 @@ class FollowUpManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(mgr.is_active("g1"))
         await mgr.shutdown()
 
+    async def test_late_reply_after_timeout_recovers_chain_and_no_double_count(self) -> None:
+        captured_tokens: list[str] = []
+        yes_budget = [1]
+
+        async def judge_fn(group_id, bot_text, batch):
+            if yes_budget[0] <= 0:
+                return {"should_reply": False, "reason": "测试中暂不判YES"}
+            yes_budget[0] -= 1
+            return {"should_reply": True, "reason": "yes"}
+
+        sent_prompts: list[str] = []
+
+        async def reply_fn(group_id, umo, prompt, token, source_event, stop_signal, target_record):
+            captured_tokens.append(token)
+            sent_prompts.append(prompt)
+            # 前两笔都模拟「超时后才发出」：不在 reply_fn 里立即回调，由测试稍后手动回调 fu_token
+
+        holder: dict = {}
+
+        async def fake_sleep(secs):
+            await asyncio.sleep(0.005)
+            m = holder.get("mgr")
+            if m is not None and m.is_active("g1"):
+                m.on_user_message("g1", _rec("u", "接话内容"))
+
+        mgr = fu.FollowUpManager(
+            cfg=lambda k, d=None: {"followup_backoff_seconds": [1, 2, 3]}.get(k, d),
+            judge_fn=judge_fn,
+            reply_fn=reply_fn,
+            sleep_func=fake_sleep,
+        )
+        holder["mgr"] = mgr
+        mgr.reply_timeout = lambda: 0.02
+        mgr.on_bot_sent("g1", "开场", ts=time.time(), is_proactive=True, umo="u")
+
+        # 等第一笔投递发生并超时（进入下一档 sleep）
+        for _ in range(200):
+            if captured_tokens:
+                break
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.06)  # 足够让 wait_for 超时并进入下一段退避
+        self.assertTrue(captured_tokens)
+        first_token = captured_tokens[0]
+
+        # 晚到的 after_message_sent 回调到达
+        mgr.on_bot_sent("g1", "迟到的续聊A", ts=time.time(), is_proactive=True, umo="u", fu_token=first_token)
+        self.assertEqual(mgr.stats["followup_sent"], 1)
+        # 重复回调同一个 token 不应重复计数/重开
+        mgr.on_bot_sent("g1", "迟到的续聊A", ts=time.time(), is_proactive=True, umo="u", fu_token=first_token)
+        self.assertEqual(mgr.stats["followup_sent"], 1)
+
+        sess = mgr.session("g1")
+        self.assertIsNotNone(sess)
+        self.assertEqual(sess["chain_depth"], 1)
+        self.assertEqual(sess["bot_text"], "迟到的续聊A")
+
+        # 让新链里的下一笔继续超时发出并再次晚到，验证 chain_depth 正常递增到 2
+        yes_budget[0] = 1
+        for _ in range(200):
+            if len(captured_tokens) >= 2:
+                break
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.06)
+        self.assertGreaterEqual(len(captured_tokens), 2)
+        second_token = [t for t in captured_tokens if t != first_token][0]
+        mgr.on_bot_sent("g1", "迟到的续聊B", ts=time.time(), is_proactive=True, umo="u", fu_token=second_token)
+        self.assertEqual(mgr.stats["followup_sent"], 2)
+        self.assertEqual(mgr.session("g1")["chain_depth"], 2)
+        await mgr.shutdown()
+
+    async def test_late_token_not_resurrected_after_direct_bot_cancel(self) -> None:
+        captured_tokens: list[str] = []
+
+        async def judge_fn(*args):
+            return {"should_reply": True, "reason": "yes"}
+
+        async def reply_fn(group_id, umo, prompt, token, *args):
+            captured_tokens.append(token)
+
+        holder: dict = {}
+
+        async def fake_sleep(secs):
+            await asyncio.sleep(0.005)
+            m = holder.get("mgr")
+            if m is not None and m.is_active("g1"):
+                m.on_user_message("g1", _rec("u", "接话内容"))
+
+        mgr = fu.FollowUpManager(
+            cfg=lambda k, d=None: {"followup_backoff_seconds": [1, 2, 3]}.get(k, d),
+            judge_fn=judge_fn,
+            reply_fn=reply_fn,
+            sleep_func=fake_sleep,
+        )
+        holder["mgr"] = mgr
+        mgr.reply_timeout = lambda: 0.02
+        mgr.on_bot_sent("g1", "开场", ts=time.time(), is_proactive=True, umo="u")
+        for _ in range(200):
+            if captured_tokens:
+                break
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.06)
+        tok = captured_tokens[0]
+
+        # 用户 @机器人 触发让位取消窗口
+        mgr.on_user_message("g1", _rec("d", "@星澜"), is_direct=True)
+        self.assertFalse(mgr.is_active("g1"))
+        # 随后旧投递才晚到发出——不应重新拉起窗口打断用户对话
+        mgr.on_bot_sent("g1", "晚到的旧续聊", ts=time.time(), is_proactive=True, umo="u", fu_token=tok)
+        await asyncio.sleep(0.02)
+        self.assertFalse(mgr.is_active("g1"))
+        self.assertEqual(mgr.stats["followup_sent"], 0)
+
     async def test_judge_exception_is_fail_silent(self) -> None:
         mgr, clock, judge_calls, reply_calls, logs = self._make_manager()
 

@@ -187,7 +187,7 @@ except ImportError:  # 兼容测试直接 import main 的场景
 decide_answers = decide_legacy
 
 PLUGIN_NAME = "astrbot_plugin_attention_gate"
-VERSION = "0.13.2"
+VERSION = "0.13.3"
 LOG = f"[{PLUGIN_NAME}]"
 
 DEFAULT_JEV_URL = "https://api.typesafe.ai/v1"
@@ -2503,7 +2503,7 @@ class AttentionGatePlugin(Star):
     def _followup_log(self, group_id: str, payload: dict[str, Any]) -> None:
         event_name = str(payload.get("event") or "")
         fields = " ".join(f"{k}={v}" for k, v in payload.items() if k != "event")
-        if event_name in ("judge", "chain_limit", "followup_sent", "close_window"):
+        if event_name in ("judge", "chain_limit", "followup_sent", "followup_late_recovered", "close_window"):
             logger.info("%s 续聊窗口 %s: group=%s %s", LOG, event_name, group_id, fields)
         else:
             logger.debug("%s 续聊窗口 %s: group=%s %s", LOG, event_name, group_id, fields)
