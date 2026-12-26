@@ -187,7 +187,7 @@ except ImportError:  # 兼容测试直接 import main 的场景
 decide_answers = decide_legacy
 
 PLUGIN_NAME = "astrbot_plugin_attention_gate"
-VERSION = "0.13.3"
+VERSION = "0.13.4"
 LOG = f"[{PLUGIN_NAME}]"
 
 DEFAULT_JEV_URL = "https://api.typesafe.ai/v1"
@@ -1889,6 +1889,7 @@ class AttentionGatePlugin(Star):
                     "judge_skipped_empty": 0,
                     "followup_sent": 0,
                     "cancel_direct_bot": 0,
+                    "bot_messages_filtered": 0,
                 },
                 "sessions": [],
             }
@@ -3607,6 +3608,7 @@ class AttentionGatePlugin(Star):
             mgr = self._followup_manager()
             excluded = (
                 sender_id in other_bots
+                or sender_id == self_id
                 or sender_id in mgr.ignore_uids()
                 or presence.get("kind") == "at_one"
             )

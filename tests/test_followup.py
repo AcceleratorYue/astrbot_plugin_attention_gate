@@ -443,6 +443,55 @@ class FollowUpManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(mgr.is_active("g1"))
         self.assertEqual(mgr.stats["followup_sent"], 0)
 
+    async def test_inherits_other_bot_ids_internally_and_never_cancels_on_bot(self) -> None:
+        cfg_dict = {"followup_backoff_seconds": [30, 60, 90], "other_bot_ids": ["900001"]}
+        clock = FakeClock()
+        mgr = fu.FollowUpManager(
+            cfg=lambda k, d=None: cfg_dict.get(k, d),
+            judge_fn=lambda *a: asyncio.sleep(0, result={"should_reply": False}),
+            reply_fn=lambda *a: asyncio.sleep(0),
+            sleep_func=lambda s: asyncio.sleep(0),
+            now_func=clock.now,
+        )
+        mgr.on_bot_sent("g1", "开场", ts=clock.now(), is_proactive=True, umo="u")
+        # 调用方没传 excluded=True，管理器内部也必须继承 other_bot_ids
+        mgr.on_user_message("g1", _rec("b1", "名单内bot发言", "BotA", "900001"), excluded=False)
+        self.assertEqual(mgr.session("g1")["buffer"], [])
+        self.assertEqual(mgr.stats["bot_messages_filtered"], 1)
+        # 名单内账号即使 @本机器人(is_direct=True) 也不取消窗口
+        mgr.on_user_message("g1", _rec("b2", "@星澜 在吗", "BotA", "900001"), is_direct=True)
+        self.assertTrue(mgr.is_active("g1"))
+        self.assertEqual(mgr.session("g1")["buffer"], [])
+        await mgr.shutdown()
+
+    async def test_unlisted_accounts_not_specially_filtered_and_live_list_update(self) -> None:
+        cfg_dict = {"followup_backoff_seconds": [30, 60, 90], "other_bot_ids": ["900001"]}
+        clock = FakeClock()
+        judged_batches: list[list[str]] = []
+
+        async def judge_fn(group_id, bot_text, batch):
+            judged_batches.append([str(x["content"]) for x in batch])
+            return {"should_reply": False, "reason": "stop"}
+
+        mgr = fu.FollowUpManager(
+            cfg=lambda k, d=None: cfg_dict.get(k, d),
+            judge_fn=judge_fn,
+            reply_fn=lambda *a: asyncio.sleep(0),
+            sleep_func=clock.sleep,
+            now_func=clock.now,
+        )
+        mgr.on_bot_sent("g1", "开场", ts=clock.now(), is_proactive=True, umo="u")
+        # 未列入 other_bot_ids 的账号（即使像 bot）照常进入缓存、正常参与判别
+        mgr.on_user_message("g1", _rec("ok1", "质检通过账号的发言", "某Bot昵称", "777777"), excluded=False)
+        self.assertEqual(len(mgr.session("g1")["buffer"]), 1)
+        await asyncio.sleep(0.02)
+        self.assertEqual(judged_batches[0], ["质检通过账号的发言"])
+
+        # 运行中名单更新立即生效（只读，不写回配置）
+        cfg_dict["other_bot_ids"] = ["900001", "777777"]
+        await mgr.shutdown()
+        self.assertEqual(cfg_dict["other_bot_ids"], ["900001", "777777"])
+
     async def test_judge_exception_is_fail_silent(self) -> None:
         mgr, clock, judge_calls, reply_calls, logs = self._make_manager()
 

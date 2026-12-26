@@ -27,7 +27,7 @@ AstrBot 的消息发送门控插件（v0.12.4）。它把“要不要主动接�
 
 ## 兼容性：AstrBot 版本与插件版本
 
-> **当前版本（v0.13.3）基于 AstrBot 4.30 及以上设计，元数据声明 `>=4.30,<5`，不兼容 AstrBot 4.29 及以下。**
+> **当前版本（v0.13.4）基于 AstrBot 4.30 及以上设计，元数据声明 `>=4.30,<5`，不兼容 AstrBot 4.29 及以下。**
 > - **AstrBot 4.29 及以下**：请使用 **v0.10.1**（元数据 `>=4.29,<4.30`）。
 > - **AstrBot 4.30.0 – 4.30.3**：可使用 `>=4.30` 的 0.10.2 / 0.11.x / 0.12.x。基础门控与判定可用；v0.12.x 的官方插件间服务（`context.service`，4.30.4 引入）自动降级跳过，续聊退避窗口若遇宿主不支持原生唤醒则 fail-silent 不触发回复。
 > - **AstrBot 4.30.4 – 4.30.5+**：支持官方插件间服务（`>=4.30.4`）；**推荐 `>=4.30.5`**（支持 WebUI 判断模型等 `_special` Provider 选择器，完整支持续聊退避窗口原生管线，本版在 4.30.5 实测）。
@@ -116,7 +116,7 @@ AstrBot 4.30 重写了原生 follow-up 的实现：
 | `followup_judge_provider_id` / `followup_judge_timeout_seconds` | 第 1 段判别模型（默认留空，跟随当前会话主聊模型；可用选择器指定任意聊天模型）与超时（默认 30 秒） |
 | `followup_reply_timeout_seconds` | 等待实际回复发出的超时（默认 120 秒）；超时后若该笔回复才晚到发出，仍会一次性补记这次跟进并续链（受轮数/总时长上限约束，且不会打断中途新 @ 的让位） |
 | `followup_respect_quiet_hours` | 遵守 quiet_hours 静默时段，默认 `true` |
-| `followup_ignore_uids` | 额外不进续聊缓存的 QQ 号（默认空，**不会改动 `other_bot_ids`**） |
+| `followup_ignore_uids` | 额外不进续聊缓存的 QQ 号（默认空，**不会改动 `other_bot_ids`**）。此外续聊窗口内部强制继承 `other_bot_ids`：名单内账号不进续聊缓存、也不会因其发言取消窗口；未列入名单的账号一律按普通群友处理，不做特殊拦截 |
 
 判别过程会写入 `decisions_*.jsonl`（`reason` 为 `followup_judge_yes` / `followup_judge_no` / `followup_judge_error`，带 `followup` 详情字段，不影响原有 Jev 统计口径）。
 

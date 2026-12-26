@@ -294,6 +294,7 @@
       </div>
     </div>
     <div class="chips" id="fu-stats-chips"></div>
+    <p class="muted" id="fu-bot-filter-info"></p>
     <h3>正在运行的续聊窗口</h3>
     <div id="fu-sessions" class="session-list"></div>
     <div id="fu-sessions-empty" class="empty" hidden>当前没有正在运行的续聊窗口（机器人实际发出回复后会自动开启；静默时段或手动让位时不开启）。</div>
@@ -740,6 +741,9 @@
     renderFunnelBars(f);
 
     // 续聊面板
+    var bf = fu.bot_filter || {};
+    var bfCount = bf.other_bot_ids_count != null ? bf.other_bot_ids_count : 0;
+    setText("fu-bot-filter-info", "已继承 other_bot_ids 过滤：当前名单 " + bfCount + " 个账号（名单内消息不进缓存也不让位关窗，本进程窗口内已拦截 " + num(fuStat.bot_messages_filtered) + " 条；未列入名单的账号不受影响）");
     var fuOn = fc.enabled !== false;
     setText("fu-state-pill", fuOn ? "已开启" : "已关闭");
     $("fu-state-pill").className = "pill " + (fuOn ? "on" : "off");

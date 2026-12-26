@@ -894,6 +894,7 @@ def build_followup_info(
         },
         "stats": stats,
         "active_sessions": enriched,
+        "bot_filter": _json_safe(snapshot.get("bot_filter")) if isinstance(snapshot.get("bot_filter"), dict) else {"other_bot_ids_count": 0},
     }
 
 

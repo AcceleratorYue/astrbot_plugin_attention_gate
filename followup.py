@@ -234,6 +234,7 @@ class FollowUpManager:
             "judge_skipped_empty": 0,
             "followup_sent": 0,
             "cancel_direct_bot": 0,
+            "bot_messages_filtered": 0,
         }
 
     # ---------------- 配置读取 ----------------
@@ -266,6 +267,16 @@ class FollowUpManager:
 
     def ignore_uids(self) -> set[str]:
         raw = self._cfg("followup_ignore_uids", [])
+        if isinstance(raw, str):
+            raw = re.split(r"[,，\s]+", raw.strip())
+        if not isinstance(raw, list):
+            return set()
+        return {str(x).strip() for x in raw if str(x).strip()}
+
+    def other_bot_ids(self) -> set[str]:
+        """直接继承插件的 other_bot_ids（只读取，绝不修改名单内容）。"""
+
+        raw = self._cfg("other_bot_ids", [])
         if isinstance(raw, str):
             raw = re.split(r"[,，\s]+", raw.strip())
         if not isinstance(raw, list):
@@ -307,7 +318,11 @@ class FollowUpManager:
                     "pending_reply": bool(s.get("pending")),
                 }
             )
-        return {"stats": dict(self.stats), "sessions": sessions}
+        return {
+            "stats": dict(self.stats),
+            "sessions": sessions,
+            "bot_filter": {"other_bot_ids_count": len(self.other_bot_ids())},
+        }
 
     # ---------------- 外部事件入口 ----------------
 
@@ -336,6 +351,12 @@ class FollowUpManager:
         if not group_id:
             return
         s = self._sessions.get(group_id)
+        # 严格继承 other_bot_ids：名单内账号既不进缓存，也不触发窗口让位取消；
+        # 未列入 other_bot_ids 的账号一律不做任何特殊拦截。
+        if self.other_bot_ids() and str(record.get("sender_id") or "").strip() in self.other_bot_ids():
+            if s is not None and s.get("active"):
+                self.stats["bot_messages_filtered"] += 1
+            return
         if is_direct:
             if s is not None and s.get("active"):
                 self.stats["cancel_direct_bot"] += 1

@@ -107,6 +107,7 @@ class OverviewBuilderTests(unittest.TestCase):
             local_gate_status_getter=lambda: {"mode": "enforce", "threshold": 0.04, "model_valid": True},
             followup_snapshot_getter=lambda: {
                 "stats": {"judge_yes": 2, "followup_sent": 1},
+                "bot_filter": {"other_bot_ids_count": 42},
                 "sessions": [
                     {"group_id": "g1", "chain_depth": 0, "segment_seconds": 30.0, "elapsed_in_segment_s": 10.0, "buffer_count": 3, "pending_reply": False}
                 ],
@@ -121,6 +122,7 @@ class OverviewBuilderTests(unittest.TestCase):
         self.assertEqual(ov["followup"]["config"]["judge_provider_label"], "跟随当前主聊模型")
         self.assertEqual(ov["followup"]["active_sessions"][0]["next_judge_in_s"], 20.0)
         self.assertEqual(ov["followup"]["stats"]["judge_yes"], 2)
+        self.assertEqual(ov["followup"]["bot_filter"]["other_bot_ids_count"], 42)
         self.assertEqual(ov["chat_providers"][0]["id"], "chat1")
 
 
