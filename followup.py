@@ -79,6 +79,7 @@ def format_batch_lines(
     max_items: int = 40,
     max_chars: int = 5000,
     bot_ts: float = 0.0,
+    self_qq: str = "",
 ) -> tuple[str, list[dict[str, Any]]]:
     """把缓存批次整合成带时间、昵称和引用/@ 关系标记的文本块。"""
 
@@ -104,13 +105,42 @@ def format_batch_lines(
         sender = str(item.get("sender_name") or item.get("sender_id") or "群友").strip()
         mid = str(item.get("message_id") or "")
         pres = item.get("presence") if isinstance(item.get("presence"), dict) else {}
+        sq = str(self_qq or "").strip()
+        at_nums = re.findall(r"\[At:(\d+)\]|@(\d{5,})", content)
+        flat_at = [a or b for a, b in at_nums]
+        q_match = re.search(r"\[(?:引用|quote)[:：](\d{5,})\]", content)
+        quoted_num = q_match.group(1) if q_match else ""
+        # 判断本行是否明确指向本机器人
+        at_me_flag = bool(pres.get("at_bot")) or (bool(sq) and sq in flat_at)
+        quote_me_flag = bool(pres.get("quoted_bot"))
+        is_mine = bool(at_me_flag or quote_me_flag)
+        # 判断本行是否指向别人（引用他人、@他人、裸@别人）且没有指向本机器人
+        other_qqs: set[str] = set()
+        for x in pres.get("at_others") or []:
+            s = str(x or "").strip()
+            if s and s != sq:
+                other_qqs.add(s)
+        qid = str(pres.get("quoted_id") or "").strip()
+        if qid and qid != sq:
+            other_qqs.add(qid)
+        for n in flat_at:
+            if n and n != sq:
+                other_qqs.add(n)
+        if quoted_num and quoted_num != sq:
+            other_qqs.add(quoted_num)
+        other_kind = str(pres.get("kind") or "") in (
+            "at_one", "at_many", "quote_same", "quote_mixed", "quote_bare"
+        )
+        reply_to_other = (not is_mine) and (
+            bool(item.get("at_other")) or bool(other_qqs) or other_kind
+        )
         tags = ""
         if item.get("is_other_bot"):
             tags += "[Bot]"
-        if item.get("at_other"):
-            tags += "[回别人]"
-        elif pres.get("at_bot") or pres.get("quoted_bot"):
+        if is_mine:
             tags += "[回我]"
+        elif reply_to_other:
+            tags += "[回别人]"
         tag = (tags + " ") if tags else ""
         line = f"[{time_str or '??:??:??'}{rel_str} #{mid} {sender}] {tag}{content}"
         if lines and total + len(line) > max_chars:
@@ -178,14 +208,23 @@ def build_judge_prompts(
     trigger_time_str: str = "",
     trigger_content: str = "",
     background_text: str = "",
+    self_qq: str = "",
 ) -> tuple[str, str]:
     """第 1 段粗筛守门 prompt：拦明确不该接的，灰度放行给第 2 段主模型决定。"""
 
     names = "、".join(str(n) for n in bot_names if str(n)) or "机器人"
     clean_bt = clean_quote_tags(bot_text)
+    id_line = (
+        f"【本机身份】你的 QQ 号就是 {self_qq}。只有 @ 或引用 QQ {self_qq}（标 [回我]）的消息才是直接对「你」说的；"
+        f"其它 QQ 号（如 [At:别人的QQ] 或 [引用:别人的QQ]）都是群里的其它人或其它 Bot。\n"
+        if str(self_qq or "").strip()
+        else ""
+    )
     system_prompt = (
         f"你是群里的机器人「{names}」的续聊【第 1 段粗筛守门员】。\n"
-        "流程是两段式：你判 true 只是【放行给第 2 段主模型】去生成回复——第 2 段能看上下文图片、读完整语境，"
+        + id_line
+        + (
+            "流程是两段式：你判 true 只是【放行给第 2 段主模型】去生成回复——第 2 段能看上下文图片、读完整语境，"
         "觉得没必要时会自己调用 keep_silent 保持沉默；你判 false 则是直接拦截、不打扰大家。\n"
         "因此你的职责是【拦掉明确不该接的】，而不是替第 2 段做最终发言决定。\n"
         "\n"
@@ -214,10 +253,14 @@ def build_judge_prompts(
         "4. 涉及本机器人的问题或开放有趣的问题：问题直接涉及本机器人（如问“这是新猫吗”），或是开放有趣、能让人想答的问题（如开放选择题）。\n"
         "\n"
         "输入标记说明：行内“上句后+Xs”是该消息距机器人上句发出的秒数；[回我] 表示 @ 或引用了本机器人；"
-        "[回别人] 表示该消息主要在回复其他群友（供你理解指代，若你接上它会是在跟那个人说话则判 false）；"
-        "[Bot] 表示该行发言者是名单内的其它 AI 机器人（完整保留给你看清真实互刷现场，不要把 Bot 间的接梗当成邀请）。"
+        "[回我] 表示明确 @ 或引用了本机器人，[回别人] 表示明确引用或 @ 的是别的 QQ 号（别的群友或别的 Bot），"
+        "看到 [回别人] 就不要把它当成对本机器人的回应！"
+        "[Bot] 标签只表示『说话者本人是其它 AI 机器人账号』，不代表它在回复你！"
+        "例如群友对某个标 [Bot] 的账号说谢谢、贴图或道谢，随后该 [Bot] 回复『不客气』——这是群友和那个 Bot 在双向互动，"
+        "跟本机器人无关（不要因为内容里提到尾巴/摸头等动作词就误认成在接你），此类情况判 false。"
         "【此前背景】是本窗口前几档已出现但未触发回复的旧消息，仅供理解上下文指代，重点判断【本次新消息】。\n"
         '只输出 JSON，不要输出任何解释或 markdown 代码块：{"should_reply": true或false, "reason": "一句话原因"}'
+        )
     )
 
     parts = []
@@ -226,7 +269,11 @@ def build_judge_prompts(
         parts.append(
             f"【前情：哪句话触发了你那句回复】\n群友「{trigger_sender}」{t_line}说：\n{str(trigger_content)[:400]}"
         )
-    bt_head = f"【你刚才说的话（{bot_time_str}）】" if bot_time_str else "【你刚才说的话】"
+    _id_tail = f"，本机 QQ：{self_qq}" if str(self_qq or "").strip() else ""
+    if bot_time_str:
+        bt_head = f"【你刚才说的话（{bot_time_str}{_id_tail}）】"
+    else:
+        bt_head = f"【你刚才说的话（{_id_tail.lstrip('，')}）】" if _id_tail else "【你刚才说的话】"
     parts.append(f"{bt_head}\n{clean_bt[:800]}")
     if background_text.strip():
         parts.append(f"【此前背景（前几档旧消息，仅供理解指代，不要专门回旧话）】\n{background_text}")

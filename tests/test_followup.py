@@ -153,6 +153,46 @@ class FollowUpFunctionTests(unittest.TestCase):
         self.assertIn("源话", usr)
         self.assertIn("此前背景", usr)
 
+    def test_screenshot_case_other_bot_quote_not_marked_as_reply_to_me(self) -> None:
+        # 复刻用户截图：Fenger 引用并 @ 3974638094（别的 Bot 酒酿），随后酒酿标 [Bot] 回「不客气咩」
+        batch = [
+            {
+                "message_id": "476603294", "ts": 200.0, "sender_name": "Fenger", "sender_id": "11",
+                "content": "[引用:3974638094]@3974638094尾巴一摸就翘起来了，原来被摸",
+                "presence": {"kind": "quote_same", "at_bot": False, "quoted_bot": False, "quoted_other": True, "quoted_id": "3974638094", "at_others": ["3974638094"]},
+            },
+            {
+                "message_id": "53026436", "ts": 210.0, "sender_name": "酒酿", "sender_id": "3974638094",
+                "content": "不客气咩，被摸尾巴是酥酥的",
+                "is_other_bot": True,
+                "presence": {"kind": "none", "at_bot": False, "quoted_bot": False},
+            },
+        ]
+        txt, _ = fu.format_batch_lines(batch, bot_ts=82.4, self_qq="3909610392")
+        lines = txt.splitlines()
+        self.assertIn("[回别人]", lines[0])
+        self.assertNotIn("[回我]", lines[0])
+        self.assertTrue(lines[1].startswith("[") and "] [Bot]" in lines[1])
+
+        # 行里直接 @ 本机 QQ（即便 presence 缺 at_bot 标记）也应标 [回我] 而非 [回别人]
+        txt2, _ = fu.format_batch_lines(
+            [{"message_id": "9", "ts": 205.0, "sender_name": "星野", "content": "@3909610392 谢谢你安慰我", "presence": {"kind": "none"}}],
+            bot_ts=190.0, self_qq="3909610392",
+        )
+        self.assertIn("[回我]", txt2)
+        self.assertNotIn("[回别人]", txt2)
+
+        # prompt 明确写出本机 QQ，且通用默认不写死本机 QQ
+        sysp, usr = fu.build_judge_prompts(
+            bot_names=["星澜"], bot_text="尾巴尖可以，根不行", batch_text=txt,
+            self_qq="3909610392", bot_time_str="16:12:10",
+        )
+        self.assertIn("你的 QQ 号就是 3909610392", sysp)
+        self.assertIn("本机 QQ：3909610392", usr)
+        self.assertIn("不客气", sysp)  # 解释了 [Bot] 回「不客气」是别的 Bot 与人互动
+        d_sys, d_usr = fu.build_judge_prompts(bot_names=["测试Bot"], bot_text="hi", batch_text="x")
+        self.assertNotIn("3909610392", d_sys + d_usr)
+
     def test_prompts_contain_bot_text_and_names(self) -> None:
         sysp, usr = fu.build_judge_prompts(
             bot_names=["星澜", "澜澜"], bot_text="这么问反倒更可疑了", batch_text="[19:00 维C] 我又不是人工智能"

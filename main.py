@@ -187,7 +187,7 @@ except ImportError:  # 兼容测试直接 import main 的场景
 decide_answers = decide_legacy
 
 PLUGIN_NAME = "astrbot_plugin_attention_gate"
-VERSION = "0.14.2"
+VERSION = "0.14.3"
 LOG = f"[{PLUGIN_NAME}]"
 
 DEFAULT_JEV_URL = "https://api.typesafe.ai/v1"
@@ -2584,13 +2584,14 @@ class AttentionGatePlugin(Star):
         bot_ts = _as_float(extra.get("bot_ts"), 0.0)
         ti = extra.get("trigger_info") if isinstance(extra.get("trigger_info"), dict) else {}
         bg_msgs = extra.get("bg_msgs") if isinstance(extra.get("bg_msgs"), list) else []
-        batch_text, kept = followup_mod.format_batch_lines(batch, bot_ts=bot_ts)
+        self_qq = str(getattr(self, "_last_self_id", "") or "")
+        batch_text, kept = followup_mod.format_batch_lines(batch, bot_ts=bot_ts, self_qq=self_qq)
         if not kept:
             return {"should_reply": False, "reason": "empty_batch"}
         if not provider_id:
             return {"should_reply": False, "reason": "no_provider"}
         background_text, _ = followup_mod.format_batch_lines(
-            bg_msgs[-24:], bot_ts=bot_ts, max_items=24, max_chars=2400
+            bg_msgs[-24:], bot_ts=bot_ts, max_items=24, max_chars=2400, self_qq=self_qq
         )
         bt_time_str = time.strftime("%H:%M:%S", time.localtime(bot_ts)) if bot_ts else ""
 
@@ -2603,6 +2604,7 @@ class AttentionGatePlugin(Star):
             trigger_time_str=str(ti.get("time_str") or ""),
             trigger_content=str(ti.get("content") or ""),
             background_text=background_text,
+            self_qq=self_qq,
         )
         preview_lines = batch_text.splitlines()[:3]
         batch_preview = " ｜ ".join(line[:80] for line in preview_lines)[:240]
@@ -3663,6 +3665,8 @@ class AttentionGatePlugin(Star):
         if state.get("awaiting_reply") and sender_id != self_id:
             state["last_proactive_got_reply"] = True
             state["awaiting_reply"] = False
+        if self_id:
+            self._last_self_id = self_id
         presence = self._presence(event, self_id)
         record["presence"] = presence
         direct = self._direct_to_bot(event, self_id)
