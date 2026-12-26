@@ -74,7 +74,7 @@ class FollowUpFunctionTests(unittest.TestCase):
         # 保留原有人味接话 4 条规则，同时包含防互刷 5 类特征
         self.assertIn("1. 即使没有 @ 或引用", sysp)
         self.assertIn("4. 拿不准、可回可不回时，默认判 false", sysp)
-        for kw in ("防 Bot 互刷", "互相引用", "换主语复读", "委员会", "旁白", "接龙", "运行状态", "Error code"):
+        for kw in ("防 Bot 互刷", "互相引用", "换主语复读", "委员会", "旁白", "接龙", "运行状态", "Error code", "元评论", "这话说得", "潜台词", "约等于"):
             self.assertIn(kw, sysp)
         # 通用去个人化：不含本机特定昵称
         for personal in ("星澜", "澜澜", "烧鲸", "拾一"):
