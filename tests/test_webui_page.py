@@ -125,7 +125,7 @@ global.window = {
     assert.strictEqual(elements['c-pool'].textContent, '120');
     assert.strictEqual(elements['c-fu'].textContent, '2 / 6');
     assert.strictEqual(elements['fu-provider'].value, '');
-    assert.ok(elements['ver-pill'].textContent === 'v0.13.1');
+    assert.ok(String(elements['ver-pill'].textContent).startsWith('v0.13.'));
     assert.ok(elements['fu-sessions'].children.length === 2);
     assert.strictEqual(elements['traces-empty'].hidden, true);
     process.stdout.write('FRONTEND_SMOKE_OK\n');

@@ -27,7 +27,7 @@ AstrBot 的消息发送门控插件（v0.12.4）。它把“要不要主动接�
 
 ## 兼容性：AstrBot 版本与插件版本
 
-> **当前版本（v0.13.1）基于 AstrBot 4.30 及以上设计，元数据声明 `>=4.30,<5`，不兼容 AstrBot 4.29 及以下。**
+> **当前版本（v0.13.2）基于 AstrBot 4.30 及以上设计，元数据声明 `>=4.30,<5`，不兼容 AstrBot 4.29 及以下。**
 > - **AstrBot 4.29 及以下**：请使用 **v0.10.1**（元数据 `>=4.29,<4.30`）。
 > - **AstrBot 4.30.0 – 4.30.3**：可使用 `>=4.30` 的 0.10.2 / 0.11.x / 0.12.x。基础门控与判定可用；v0.12.x 的官方插件间服务（`context.service`，4.30.4 引入）自动降级跳过，续聊退避窗口若遇宿主不支持原生唤醒则 fail-silent 不触发回复。
 > - **AstrBot 4.30.4 – 4.30.5+**：支持官方插件间服务（`>=4.30.4`）；**推荐 `>=4.30.5`**（支持 WebUI 判断模型等 `_special` Provider 选择器，完整支持续聊退避窗口原生管线，本版在 4.30.5 实测）。
@@ -813,7 +813,7 @@ send       发送完成
 
 ### WebUI 页面
 
-页面文件：`views/attention-gate/index.html`（遵循 AstrBot **4.30+ 插件页面新规范**：`metadata.yaml` 通过 `views` 声明 `target: plugin_page` 的独立页面与图标 `views/attention-gate/icon.svg`，标题与文案通过 `.astrbot-plugin/i18n/{zh-CN,en-US}.json` 提供，前端优先使用官方 `window.AstrBotPluginView`（`AstrBotPluginPage` 兼容别名），支持 `api.onContext` 实时跟随宿主深浅色主题与语言切换、使用 `api.t` 翻译和官方 `api.download` 下载桥接；宿主 `process_plugin_page_html` 自动为 `/api/plugin/page/bridge-sdk.js` 注入会话 `asset_token`。在 AstrBot 插件管理 → 关注门控 中打开「关注门控」页面）。页面通过 AstrBot 官方 bridge SDK（`apiGet` / `apiPost`）与后端通信，所有渲染走 DOM `textContent`（不拼接 `innerHTML`，防聊天正文脚本注入），不依赖外部 CDN。
+页面文件：`views/attention-gate/index.html`（遵循 AstrBot **4.30+ 插件页面新规范**：`metadata.yaml` 通过 `views` 声明 `target: plugin_page` 的独立页面与图标 `views/attention-gate/icon.svg`，标题与文案通过 `.astrbot-plugin/i18n/{zh-CN,en-US}.json` 提供，前端优先使用官方 `window.AstrBotPluginView`（`AstrBotPluginPage` 兼容别名），支持 `api.onContext` 实时跟随宿主深浅色主题与语言切换、使用 `api.t` 翻译和官方 `api.download` 下载桥接；宿主 `process_plugin_page_html` 自动为 `/api/plugin/page/bridge-sdk.js` 注入会话 `asset_token`。在 AstrBot 插件管理 → 消息发送门控 中打开「消息门控」页面）。页面通过 AstrBot 官方 bridge SDK（`apiGet` / `apiPost`）与后端通信，所有渲染走 DOM `textContent`（不拼接 `innerHTML`，防聊天正文脚本注入），不依赖外部 CDN。
 
 当前 WebUI 已升级到 v0.13 链路逻辑：
 

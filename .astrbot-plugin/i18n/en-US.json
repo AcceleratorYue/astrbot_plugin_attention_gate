@@ -1,6 +1,6 @@
 {
   "metadata": {
-    "display_name": "Attention Gate"
+    "display_name": "Message Gate"
   },
   "views": {
     "attention-gate": {
@@ -8,7 +8,7 @@
     }
   },
   "webui": {
-    "title": "Attention Gate · Console",
+    "title": "Message Gate",
     "subtitle": "Full-pipeline funnel (pool → prefilter → local gate → decision model), follow-up window and send-gate observability.",
     "refresh": "Refresh",
     "save_fu": "Save follow-up",

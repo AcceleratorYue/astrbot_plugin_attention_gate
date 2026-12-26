@@ -118,7 +118,7 @@ class AstrBot430ViewSpecTests(unittest.TestCase):
         i18n_dir = ROOT / ".astrbot-plugin" / "i18n"
         zh = json.loads((i18n_dir / "zh-CN.json").read_text(encoding="utf-8"))
         en = json.loads((i18n_dir / "en-US.json").read_text(encoding="utf-8"))
-        self.assertEqual(zh["views"]["attention-gate"]["title"], "关注门控")
+        self.assertEqual(zh["views"]["attention-gate"]["title"], "消息门控")
         self.assertEqual(en["views"]["attention-gate"]["title"], "Attention Gate")
         self.assertEqual(set(zh["webui"].keys()), set(en["webui"].keys()))
 

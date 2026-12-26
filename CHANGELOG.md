@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.2 (2026-12-26)
+页面标题统一为「消息门控」。
+
+- 更新 `metadata.yaml` `views` 标题、`.astrbot-plugin/i18n` 页面标题与 `webui.title` 词条，以及页面 `<title>` 和顶部 `<h1>` 标题为「消息门控」。
+
 ## 0.13.1 (2026-12-26)
 WebUI 对齐 AstrBot 4.30+ 插件页面新规范，并修复原因栏几乎全是 `candidate_waiting` 的问题。
 

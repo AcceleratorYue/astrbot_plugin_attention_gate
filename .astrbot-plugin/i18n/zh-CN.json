@@ -1,14 +1,14 @@
 {
   "metadata": {
-    "display_name": "消息发送门控"
+    "display_name": "消息门控"
   },
   "views": {
     "attention-gate": {
-      "title": "关注门控"
+      "title": "消息门控"
     }
   },
   "webui": {
-    "title": "关注门控 · 运行面板",
+    "title": "消息门控",
     "subtitle": "全链路判定漏斗（候选池 → 预筛 → 本地二筛 → 判断模型）、续聊退避窗口与发送门控观测面板。",
     "refresh": "刷新",
     "save_fu": "保存续聊设置",
