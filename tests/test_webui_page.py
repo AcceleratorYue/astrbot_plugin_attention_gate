@@ -26,6 +26,18 @@ class WebUiHtmlStructureTests(unittest.TestCase):
         self.assertNotIn("starryapi", html)
         self.assertNotIn("glm-5.3", html)
 
+    def test_tabs_present_and_logs_default_collapsed(self) -> None:
+        html = HTML_PATH.read_text(encoding="utf-8")
+        for key in ("overview", "followup", "gate", "logs"):
+            self.assertIn(f'id="tab-{key}"', html)
+            self.assertIn(f'id="tab-panel-{key}"', html)
+        for did in ("fu-hist-fold", "traces-fold"):
+            m = re.search(rf'<details[^>]*id="{did}"[^>]*>', html)
+            self.assertIsNotNone(m, did)
+            assert m is not None
+            self.assertNotIn(" open", m.group(0))  # 默认折叠，不加 open 属性
+        self.assertIn('id="live-strip"', html)
+
     @unittest.skipIf(shutil.which("node") is None, "未安装 Node，跳过 JS 语法检查")
     def test_inline_script_syntax_valid(self) -> None:
         html = HTML_PATH.read_text(encoding="utf-8")
@@ -130,6 +142,16 @@ global.window = {
     assert.ok(elements['fu-sessions'].children.length === 2);
     assert.strictEqual(elements['fu-history-rows'].children.length, 1);
     assert.strictEqual(elements['traces-empty'].hidden, true);
+    assert.strictEqual(elements['tab-panel-followup'].hidden, true);
+    assert.strictEqual(elements['tab-panel-overview'].hidden, false);
+    (elements['tab-followup']._listeners['click'][0])();
+    assert.strictEqual(elements['tab-panel-followup'].hidden, false);
+    assert.strictEqual(elements['tab-panel-overview'].hidden, true);
+    (elements['tab-logs']._listeners['click'][0])();
+    assert.strictEqual(elements['tab-panel-logs'].hidden, false);
+    assert.strictEqual(elements['tab-panel-followup'].hidden, true);
+    (elements['tab-overview']._listeners['click'][0])();
+    assert.strictEqual(elements['tab-panel-overview'].hidden, false);
     process.stdout.write('FRONTEND_SMOKE_OK\n');
     process.exit(0);
   } catch (e) {

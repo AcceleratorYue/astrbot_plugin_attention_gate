@@ -220,6 +220,31 @@
       .meta-grid dt { margin-top: 6px; }
       td.reason-cell { max-width: 180px; }
     }
+
+    [hidden] { display: none !important; }
+    .live-strip {
+      position: sticky; top: 8px; z-index: 30;
+      display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center;
+      background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+      padding: 9px 14px; margin-bottom: 10px; font-size: 12px; box-shadow: var(--shadow);
+    }
+    .live-strip strong { font-size: 13px; margin-right: 4px; }
+    .live-item { display: inline-flex; align-items: center; gap: 5px; }
+    .live-right { margin-left: auto; }
+    .tab-bar { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 4px; border-bottom: 1px solid var(--line); padding-bottom: 8px; }
+    .tab-btn {
+      border: 1px solid var(--line); background: var(--panel); color: var(--muted);
+      font-weight: 600; padding: 8px 18px; border-radius: 10px;
+    }
+    .tab-btn:hover { color: var(--accent); border-color: var(--accent); }
+    .tab-btn.active { background: var(--accent-weak); color: var(--accent); border-color: var(--accent); }
+    details.fold {
+      background: var(--panel-alt); border: 1px solid var(--line);
+      border-radius: 10px; padding: 10px 14px; margin-top: 12px;
+    }
+    details.fold summary { cursor: pointer; font-weight: 600; font-size: 13px; user-select: none; list-style-position: inside; }
+    details.fold summary:hover { color: var(--accent); }
+    details.fold .fold-body { margin-top: 10px; padding-top: 6px; border-top: 1px solid var(--line); }
   </style>
 </head>
 <body>
@@ -244,7 +269,25 @@
 
   <div id="banner" class="banner" hidden></div>
 
-  <section class="cards" aria-label="核心指标">
+  <div id="live-strip" class="live-strip" aria-label="运行状态常驻栏">
+    <strong>运行状态</strong>
+    <span id="live-mode-text" class="muted">门控模式：-</span>
+    <span class="live-item">续聊 <span id="live-fu-pill" class="pill">-</span></span>
+    <span id="live-active-windows" class="muted">活跃窗口：-</span>
+    <span id="live-fu-provider" class="muted">判别模型：-</span>
+    <span id="live-judge-backend" class="muted">判断后端：-</span>
+    <span id="live-updated-at" class="muted live-right">尚未刷新</span>
+  </div>
+
+  <nav class="tab-bar" role="tablist" aria-label="功能监测界面">
+    <button id="tab-overview" class="tab-btn active" type="button" role="tab" aria-selected="true">链路总览</button>
+    <button id="tab-followup" class="tab-btn" type="button" role="tab" aria-selected="false">续聊窗口</button>
+    <button id="tab-gate" class="tab-btn" type="button" role="tab" aria-selected="false">门控与模型</button>
+    <button id="tab-logs" class="tab-btn" type="button" role="tab" aria-selected="false">日志与导出</button>
+  </nav>
+
+  <section id="tab-panel-overview" role="tabpanel" aria-labelledby="tab-overview">
+<section class="cards" aria-label="核心指标">
     <div class="card">
       <span class="card-label">候选池筛除（pool_not_chosen）</span>
       <strong class="card-value" id="c-pool">-</strong>
@@ -276,17 +319,18 @@
       <span class="card-hint" id="c-trace-hint">加载中…</span>
     </div>
   </section>
-  <p id="overview-status" class="status" role="status" aria-live="polite"></p>
-
-  <section class="panel" aria-label="判定漏斗">
+<p id="overview-status" class="status" role="status" aria-live="polite"></p>
+<section class="panel" aria-label="判定漏斗">
     <div class="panel-head">
       <h2><span data-i18n="webui.panel_funnel">当前链路漏斗</span> <span class="muted" id="funnel-window-label"></span></h2>
       <span class="muted">柱长按「池筛除 + 预筛拦截 + 本地二筛跳过 + Jev 判定」中的最大值为基准</span>
     </div>
     <div class="funnel-bars" id="funnel-bars"></div>
   </section>
+  </section>
 
-  <section class="panel" aria-label="续聊退避窗口">
+  <section id="tab-panel-followup" role="tabpanel" aria-labelledby="tab-followup" hidden>
+<section class="panel" aria-label="续聊退避窗口">
     <div class="panel-head">
       <h2><span data-i18n="webui.panel_fu">续聊退避窗口</span> <span id="fu-state-pill" class="pill">-</span></h2>
       <div class="toolbar">
@@ -298,7 +342,9 @@
     <h3>正在运行的续聊窗口</h3>
     <div id="fu-sessions" class="session-list"></div>
     <div id="fu-sessions-empty" class="empty" hidden>当前没有正在运行的续聊窗口（机器人实际发出回复后会自动开启；静默时段或手动让位时不开启）。</div>
-        <h3>历史续聊判定记录</h3>
+            <details id="fu-hist-fold" class="fold">
+      <summary>历史续聊判定记录 <span class="muted" id="fu-hist-count-hint">（默认折叠，点击展开查看）</span></summary>
+      <div class="fold-body">
     <div class="toolbar">
       <label class="field">结论
         <select id="fu-hist-verdict">
@@ -336,7 +382,10 @@
     </div>
     <div id="fu-hist-empty" class="empty" hidden>该筛选条件下暂无历史续聊判别记录。</div>
     <p id="fu-hist-status" class="status" role="status" aria-live="polite"></p>
-    <h3>参数设置</h3>
+    
+      </div>
+    </details>
+<h3>参数设置</h3>
     <div class="form-row">
       <label class="check"><input id="fu-enabled" type="checkbox" /> 启用续聊窗口（followup_enabled）</label>
       <label class="check"><input id="fu-after-main" type="checkbox" /> 主线回复后也开启（覆盖全聊天环境）</label>
@@ -363,7 +412,9 @@
     </div>
     <p id="fu-status" class="status" role="status" aria-live="polite"></p>
   </section>
+  </section>
 
+  <section id="tab-panel-gate" role="tabpanel" aria-labelledby="tab-gate" hidden>
   <div class="grid-2">
     <section class="panel" aria-label="本地二筛" style="margin-top:16px">
       <div class="panel-head">
@@ -424,8 +475,7 @@
       <p id="pool-status" class="status" role="status" aria-live="polite"></p>
     </section>
   </div>
-
-  <section class="panel" aria-label="判断模型">
+<section class="panel" aria-label="判断模型">
     <div class="panel-head">
       <h2 data-i18n="webui.panel_decision">主动判定模型（Jev / Decision Provider）</h2>
       <div class="toolbar">
@@ -450,12 +500,15 @@
     <p class="muted" id="decision-hint" style="margin:0 0 4px">读取中…</p>
     <p id="decision-status" class="status" role="status" aria-live="polite"></p>
   </section>
+  </section>
 
-  <section class="panel" aria-label="最近 trace">
-    <div class="panel-head">
-      <h2 data-i18n="webui.panel_traces">最近 Trace 记录</h2>
-      <div class="toolbar">
-        <label class="field">动作
+  <section id="tab-panel-logs" role="tabpanel" aria-labelledby="tab-logs" hidden>
+  <section class="panel" aria-label="最近 trace" style="margin-top:0">
+    <details id="traces-fold" class="fold" style="margin-top:0">
+      <summary><strong data-i18n="webui.panel_traces">最近 Trace 记录</strong> <span class="muted" id="traces-count-hint">（默认折叠，点击展开查询）</span></summary>
+      <div class="fold-body">
+        <div class="toolbar" style="margin-top:8px">
+<label class="field">动作
           <select id="action-filter">
             <option value="">全部</option>
             <option value="reply">回复</option>
@@ -476,9 +529,8 @@
           </select>
         </label>
         <button id="traces-query" type="button" data-i18n="webui.query">查询</button>
-      </div>
-    </div>
-    <p class="muted">Trace 列表来自 SQLite（只含进入 trace 的判定记录）；候选池未选中请看上方漏斗，续聊历史判别请看上方「续聊退避窗口」面板内的历史表。</p>
+        </div>
+<p class="muted">Trace 列表来自 SQLite（只含进入 trace 的判定记录）；候选池未选中请看上方漏斗，续聊历史判别请看上方「续聊退避窗口」面板内的历史表。</p>
     <div class="table-wrap">
       <table>
         <thead>
@@ -496,9 +548,10 @@
     </div>
     <div id="traces-empty" class="empty" hidden>暂无记录。</div>
     <p id="traces-status" class="status" role="status" aria-live="polite"></p>
+      </div>
+    </details>
   </section>
-
-  <section class="panel" id="detail-panel" aria-label="trace 详情" hidden>
+<section class="panel" id="detail-panel" aria-label="trace 详情" hidden>
     <div class="panel-head">
       <h2>Trace 详情</h2>
       <button id="close-detail" type="button">关闭</button>
@@ -507,8 +560,7 @@
     <ol class="timeline" id="timeline"></ol>
     <p id="detail-status" class="status" role="status" aria-live="polite"></p>
   </section>
-
-  <section class="panel" aria-label="导出">
+<section class="panel" aria-label="导出">
     <div class="panel-head">
       <h2>导出 JSON</h2>
       <div class="toolbar">
@@ -526,6 +578,7 @@
     <p class="muted" style="margin:0">导出窗口内最多 500 条 trace，正文原文不包含在文件中，只保留 <code>content_hash</code> 与 <code>content_len</code>。</p>
     <p id="export-status" class="status" role="status" aria-live="polite"></p>
   </section>
+  </section>
 
   <footer class="page-foot">
     判断模型「测试连接」会真实调用 1 次模型（按服务商规则计费或消耗 token），已加点击确认。模块参数只保存白名单字段并落盘到插件配置；如需修改其它参数请使用 AstrBot 插件配置页。
@@ -538,7 +591,7 @@
   "use strict";
 
   var api = window.AstrBotPluginView || window.AstrBotPluginPage;
-  var state = { window: "24h", traces: [], overview: null, timer: null };
+  var state = { window: "24h", traces: [], overview: null, timer: null, activeTab: "overview" };
   var dirty = { fu: false, lg: false, pool: false };
 
   var ACTION_LABELS = {
@@ -737,6 +790,7 @@
     state.overview = data;
     setText("ver-pill", "v" + (data.version || "-"));
     setText("mode-pill", "门控 " + modeLabel(data.mode));
+    updateLiveStrip(data);
 
     var f = data.funnel || {};
     var p = data.pool_stats || {};
@@ -953,6 +1007,7 @@
     tbody.replaceChildren();
     var items = Array.isArray(data.items) ? data.items : [];
     $("fu-hist-empty").hidden = items.length > 0;
+    setText("fu-hist-count-hint", "（当前筛选共 " + num(data.total_matched != null ? data.total_matched : items.length) + " 条，显示 " + items.length + " 条，点击展开/收起）");
     items.forEach(function (it) {
       var tr = document.createElement("tr");
       var t1 = document.createElement("td");
@@ -1109,6 +1164,7 @@
     var tbody = $("trace-rows");
     tbody.replaceChildren();
     var traces = state.traces;
+    setText("traces-count-hint", "（当前 " + traces.length + " 条，点击展开/收起）");
     if (!traces.length) {
       $("traces-empty").hidden = false;
       $("traces-empty").textContent = "暂无符合条件的记录。";
@@ -1274,6 +1330,15 @@
   }
 
   function bindEvents() {
+    TAB_KEYS.forEach(function (k) {
+      $("tab-" + k).addEventListener("click", function () { switchTab(k); });
+    });
+    $("fu-hist-fold").addEventListener("toggle", function () {
+      if ($("fu-hist-fold").open) loadFollowupHistory();
+    });
+    $("traces-fold").addEventListener("toggle", function () {
+      if ($("traces-fold").open) loadTraces();
+    });
     $("window").addEventListener("change", function () {
       state.window = $("window").value || "24h";
       loadOverview();
@@ -1283,11 +1348,7 @@
     $("auto-refresh").addEventListener("change", function () {
       if (state.timer) { clearInterval(state.timer); state.timer = null; }
       if ($("auto-refresh").checked) {
-        state.timer = setInterval(function () {
-          loadOverview();
-          loadTraces();
-          loadFollowupHistory();
-        }, 10000);
+        state.timer = setInterval(refreshActiveTick, 10000);
       }
     });
 
@@ -1359,6 +1420,47 @@
     $("export").addEventListener("click", downloadExport);
   }
 
+  var TAB_KEYS = ["overview", "followup", "gate", "logs"];
+
+  function switchTab(key) {
+    state.activeTab = key;
+    TAB_KEYS.forEach(function (k) {
+      var btn = $("tab-" + k);
+      var panel = $("tab-panel-" + k);
+      if (btn) {
+        btn.className = k === key ? "tab-btn active" : "tab-btn";
+        btn.setAttribute("aria-selected", k === key ? "true" : "false");
+      }
+      if (panel) panel.hidden = k !== key;
+    });
+  }
+
+  function updateLiveStrip(data) {
+    var fu = (data && data.followup) || {};
+    var fc = fu.config || {};
+    var sessions = Array.isArray(fu.active_sessions) ? fu.active_sessions : [];
+    var pill = $("live-fu-pill");
+    setText("live-mode-text", "门控模式：" + modeLabel(data.mode));
+    if (pill) {
+      pill.textContent = fc.enabled !== false ? "开启" : "关闭";
+      pill.className = fc.enabled !== false ? "pill on" : "pill off";
+    }
+    setText("live-active-windows", "活跃窗口：" + sessions.length + " 个");
+    setText("live-fu-provider", "续聊判别模型：" + (fc.judge_provider_id ? shortProvider(fc.judge_provider_id) : "跟随主聊模型"));
+    var jd = data.judge || {};
+    setText("live-judge-backend", "判断后端：" + (jd.decision_backend || "-") + (jd.decision_provider_id ? "/" + jd.decision_provider_id : ""));
+    var d = new Date();
+    setText("live-updated-at", "刷新于 " + d.toLocaleTimeString());
+  }
+
+  function refreshActiveTick() {
+    loadOverview();
+    var fhFold = $("fu-hist-fold");
+    var trFold = $("traces-fold");
+    if (state.activeTab === "followup" && fhFold && fhFold.open) loadFollowupHistory();
+    if (state.activeTab === "logs" && trFold && trFold.open) loadTraces();
+  }
+
   async function refreshAll() {
     await Promise.all([loadOverview(), loadDecision(), loadTraces(), loadFollowupHistory()]);
     if (state.overview) {
@@ -1388,6 +1490,7 @@
       if (ctx) applyTheme(ctx.isDark);
     }
     applyI18n();
+    switchTab(state.activeTab);
     if (typeof api.onContext === "function") {
       var lastLocale = null;
       api.onContext(function (nextCtx) {
