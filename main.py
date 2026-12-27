@@ -188,7 +188,7 @@ except ImportError:  # 兼容测试直接 import main 的场景
 decide_answers = decide_legacy
 
 PLUGIN_NAME = "astrbot_plugin_attention_gate"
-VERSION = "0.14.8"
+VERSION = "0.14.9"
 LOG = f"[{PLUGIN_NAME}]"
 
 DEFAULT_JEV_URL = "https://api.typesafe.ai/v1"
@@ -1212,7 +1212,18 @@ class AttentionGatePlugin(Star):
                 local_candidate = local_file if local_file and os.path.isfile(local_file) else str(source or "")
                 if local_candidate:
                     image_local_paths.append(local_candidate)
+        has_forward = False
+        forward_ids: list[str] = []
+        for comp in event.get_messages() or []:
+            kind = getattr(getattr(comp, "type", ""), "value", getattr(comp, "type", ""))
+            if str(kind).lower() == "forward" or comp.__class__.__name__ == "Forward":
+                has_forward = True
+                fid = str(getattr(comp, "id", "") or "").strip()
+                if fid and fid not in forward_ids:
+                    forward_ids.append(fid)
         return {
+            "has_forward": has_forward,
+            "forward_ids": forward_ids,
             "ts": time.time(),
             "time": _now_text(),
             "group_id": group_id,
@@ -1306,6 +1317,48 @@ class AttentionGatePlugin(Star):
     # ------------------------------------------------------------------
     # 事件判断
     # ------------------------------------------------------------------
+
+    async def _get_forward_reader_service(self):
+        """零等待获取 forward-reader 官方插件服务句柄（未安装或重载窗口期安全返回 None）。"""
+        try:
+            reg = getattr(self.context, "service", None)
+            req = getattr(reg, "require", None)
+            if not callable(req):
+                return None
+            return await req(
+                "acceleratoryue/astrbot_plugin_forward_reader",
+                "forward-reader",
+                timeout=0,
+            )
+        except Exception:  # noqa: BLE001
+            return None
+
+    async def _enrich_record_forward_summary(
+        self, record: dict[str, Any], event: AstrMessageEvent, max_chars: int = 320
+    ) -> None:
+        """将合并转发摘要补入门控记录 content，使主动门控与续聊判别看懂转发内容（仅顶层含 Forward 时调用）。"""
+        try:
+            if not record.get("has_forward") and not any(
+                comp.__class__.__name__ == "Forward" for comp in (event.get_messages() or [])
+            ):
+                return
+            svc = await self._get_forward_reader_service()
+            if svc is None:
+                return
+            summary = str(await svc.summarize_event(event, max_chars=max_chars) or "").strip()
+            if not summary or not summary.startswith("["):
+                return
+            old_c = str(record.get("content") or "").strip()
+            # Avoid duplicating when already present
+            if summary[:40] in old_c:
+                return
+            if old_c in ("[非文本消息]", "[转发消息]", "") or old_c.startswith("[转发:"):
+                record["content"] = summary[:max_chars]
+            else:
+                record["content"] = f"{old_c} {summary}"[: max_chars * 2]
+            record["has_forward_summary"] = True
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("%s 合并转发摘要补入失败（忽略）: %s", LOG, exc)
 
     @staticmethod
     def _flatten(event: AstrMessageEvent) -> str:
@@ -3109,10 +3162,16 @@ class AttentionGatePlugin(Star):
                 name = f"{name}(我)"
             lines.append(f"[#{item.get('message_id')}] {name}: {item.get('content')}")
         prompt = (
-            f"这是你主动决定接的一句话，判断依据：{reason}。\n"
+            f"这是你主动决定接的一句话。\n"
             f"目标消息 ID：{target.get('message_id')}，发送者：{target.get('sender_name')}。\n"
             f"目标内容：{target.get('content')}\n"
         )
+        other_bot_ids = {str(x).strip() for x in (self._cfg("other_bot_ids", []) or [])}
+        if str(target.get("sender_id") or "").strip() in other_bot_ids:
+            prompt += (
+                "（提示：这条目标消息来自另一个 Bot。跟它互相客套捧场容易来回刷屏，"
+                "如果只是普通寒暄捧场而你没有特别想接的，调用 keep_silent。）\n"
+            )
         q_info = target.get("_quoted_info") if isinstance(target.get("_quoted_info"), dict) else None
         if q_info and (q_info.get("content") or q_info.get("image_sources")):
             q_imgs = q_info.get("image_sources") or []
@@ -3121,10 +3180,11 @@ class AttentionGatePlugin(Star):
                 if q_imgs else ""
             )
             prompt += (
-                "【目标消息引用的原消息——本次要求你回应/评价的核心对象】\n"
+                "【目标消息引用的原消息（本次要接的话头在这）】\n"
                 f"原消息作者：{q_info.get('sender_name') or '群友'}（消息ID {q_info.get('message_id')}）\n"
                 f"原消息内容：{q_info.get('content')}{q_img_note}\n"
-                "锚定提醒：对方用「引用」特意指回了上面这条原消息，你要评价、回应或接话的核心就是它（以及其中的原图），"
+                + (f"{q_info.get('forward_expanded')}\n" if q_info.get("forward_expanded") else "")
+                + "锚定提醒：对方用「引用」特意指回了上面这条原消息，你要接的话头就是它（以及其中的原图），"
                 "而不是在这之后紧接着插进来的表情包、图片或其它新话题。后续新插进来的内容仅供感受气氛，不要把评论对象搞混。\n"
             )
         turn = target.get("turn") or []
@@ -3163,9 +3223,11 @@ class AttentionGatePlugin(Star):
                 + "\n"
             )
         prompt += (
-            "先读懂这段对话在聊什么，再回应目标的完整意思；"
-            "不要只抓某个词做字面反应，也不要接半句或补刀。"
-            "如果上下文不足，调用 keep_silent。\n"
+            "先看清这句话是谁对谁说的，再按你自己真实的反应开口；"
+            "日常闲聊接话不用回应目标的全部意思，也不用站在旁边点评这段话本身，"
+            "只接你自己真有兴趣、跟你有关系、或者让你想起了自己那点事的那一点。"
+            "如果对方明确要求你解释、分析、总结或办事，就照常完整回应。"
+            "如果看完觉得只是不关己的场面话、跟你没什么关系、上下文不足或没有表达欲，调用 keep_silent。\n"
         )
         if self._use_target_only_prompt():
             prompt += (
@@ -3193,7 +3255,7 @@ class AttentionGatePlugin(Star):
                 "提及说明：本轮是主动回复，不引用也不 @，直接发一条普通消息。"
                 "不要输出 [quote]、[引用]、[at]、[@] 等标签，只输出正文。\n"
             )
-        return prompt + "不要长篇解释；没有表达欲就调用 keep_silent。"
+        return prompt + "不要长篇解释；日常闲聊不用面面俱到，没表达欲或觉得事不关己就调用 keep_silent。"
 
     def _auto_mention_hint(
         self,
@@ -3316,6 +3378,7 @@ class AttentionGatePlugin(Star):
             imgs = r.get("image_local_paths") or r.get("image_urls") or []
             content = str(r.get("content") or "").strip()
             return {
+                "has_forward": bool(r.get("has_forward")),
                 "message_id": str(r.get("message_id") or reply_to),
                 "sender_name": str(r.get("sender_name") or ""),
                 "sender_id": str(r.get("sender_id") or ""),
@@ -3392,6 +3455,16 @@ class AttentionGatePlugin(Star):
         try:
             record["_quoted_info"] = await self._resolve_quoted_record(group_id, record)
             if record["_quoted_info"]:
+                q_c = str(record["_quoted_info"].get("content") or "")
+                if record["_quoted_info"].get("has_forward") or any(k in q_c for k in ("转发", "非文本")) or q_c.startswith("[图片"):
+                    try:
+                        svc = await self._get_forward_reader_service()
+                        if svc is not None:
+                            exp = str(await svc.expand_event(event, max_chars=1600) or "").strip()
+                            if exp:
+                                record["_quoted_info"]["forward_expanded"] = exp
+                    except Exception:  # noqa: BLE001
+                        pass
                 event.set_extra("attention_quoted_info", record["_quoted_info"])
         except Exception:  # noqa: BLE001
             record["_quoted_info"] = None
@@ -3804,6 +3877,7 @@ class AttentionGatePlugin(Star):
         record = self._record(event, group_id)
         if record is None:
             return
+        await self._enrich_record_forward_summary(record, event, max_chars=320)
         state = self._state(group_id)
         self._note_unanswered(state, record)
         state["messages_since_proactive"] = (

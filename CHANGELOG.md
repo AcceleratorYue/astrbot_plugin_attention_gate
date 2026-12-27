@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.14.9 (2026-12-27)
+打通官方插件 `astrbot_plugin_forward_reader`（合并转发阅读器，通过 AstrBot 官方 `context.service` 调用），让主动门控、续聊判别与主动回复看懂合并转发。
+
+### 改动
+- `_record` 新增零网络开销的本地元数据 `has_forward` / `forward_ids`；
+- 新增 `_get_forward_reader_service`（使用官方 `context.service.require("acceleratoryue/astrbot_plugin_forward_reader", "forward-reader", timeout=0)` 零等待获取，未安装或重载窗口期安静返回 `None` 回退原逻辑，无跨版本兜底）；
+- `on_group_message` 记录消息后：若消息顶层含 `Forward` 组件，调用 `summarize_event` 将 `[非文本消息]` 等占位替换/补入合并转发摘要——**主动门控本地粗筛、Jev 判别、候选池合并与续聊判别 Kimi 立即能读到转发包内话题**（不会再去自动忽略合并转发）；
+- `_commit_active_dispatch` / `_dispatch_prompt`：当主动回复目标引用的原消息含合并转发（或非纯文本块）时，通过 `expand_event` 获取完整展开文本附加到【目标消息引用的原消息】区块中，配合 0.14.8 的引用锚定让星澜准确回应被引用的转发包。
+
+### 兼容与测试
+- 完全可选依赖：未安装 `forward_reader` 时零报错、行为与 0.14.8 一致；不修改 `other_bot_ids`、退避或冷却参数。
+- 新增 mock 官方服务注册/缺失/非转发跳过三类单元测试，全量测试通过（确认退出码为 0），ruff 通过。
+
 ## 0.14.8 (2026-12-27)
 修复主动回复触发消息带「引用」时，模型看不到被引用原文和图片、转而评论后面刚插入的表情包的问题。
 

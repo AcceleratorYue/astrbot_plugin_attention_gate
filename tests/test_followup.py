@@ -31,6 +31,49 @@ def _rec(mid: str, content: str, sender: str = "群友A", sid: str = "111", kind
     }
 
 
+class ForwardReaderIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_enrich_record_replaces_placeholder_with_summary_and_degrades_gracefully(self) -> None:
+        from types import SimpleNamespace
+
+        from main import AttentionGatePlugin
+
+        class _Comp:
+            type = SimpleNamespace(value="forward")
+            id = "77230001"
+        class _Plain:
+            type = SimpleNamespace(value="plain")
+            text = "看看"
+
+        ev = SimpleNamespace(get_messages=lambda: [_Plain(), _Comp()])
+
+        p = object.__new__(AttentionGatePlugin)
+        # Case A: service missing -> record untouched
+        p.context = SimpleNamespace(service=None)
+        rec1 = {"content": "看看 [非文本消息]", "has_forward": True}
+        await p._enrich_record_forward_summary(rec1, ev)
+        self.assertEqual(rec1["content"], "看看 [非文本消息]")
+
+        # Case B: service present -> summary appended / replaces pure placeholder
+        class _Svc:
+            async def summarize_event(self, e, max_chars=None): return "[合并转发·共3条] 张三：看这个 / 李四：[图片] 笑死"
+        async def _req(pid, sid, timeout=0):
+            self.assertEqual(pid, "acceleratoryue/astrbot_plugin_forward_reader")
+            self.assertEqual(sid, "forward-reader")
+            self.assertEqual(timeout, 0)
+            return _Svc()
+        p.context = SimpleNamespace(service=SimpleNamespace(require=_req))
+        rec2 = {"content": "[非文本消息]", "has_forward": True}
+        await p._enrich_record_forward_summary(rec2, ev)
+        self.assertIn("合并转发", rec2["content"])
+        self.assertNotIn("[非文本消息]", rec2["content"])
+
+        # Case C: non-forward record is not touched and service not called
+        rec3 = {"content": "普通聊天", "has_forward": False}
+        ev3 = SimpleNamespace(get_messages=lambda: [_Plain()])
+        await p._enrich_record_forward_summary(rec3, ev3)
+        self.assertEqual(rec3["content"], "普通聊天")
+
+
 class QuotedContextResolveTests(unittest.IsolatedAsyncioTestCase):
     def _plugin_with_buffer(self, buf):
         from main import AttentionGatePlugin
