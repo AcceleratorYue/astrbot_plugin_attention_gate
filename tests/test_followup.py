@@ -287,6 +287,82 @@ class FollowUpFunctionTests(unittest.TestCase):
         self.assertIn("源话", usr)
         self.assertIn("此前背景", usr)
 
+    def test_prepare_judge_images_local_to_base64_and_marker(self) -> None:
+        import base64
+        import tempfile
+
+        from PIL import Image as _PILImage
+        with tempfile.TemporaryDirectory() as tmp:
+            fp = Path(tmp) / "t.png"
+            _PILImage.new("RGB", (1600, 900), (120, 80, 160)).save(fp, format="PNG")
+            batch = [
+                {"message_id": "1", "ts": 100.0, "sender_name": "甲", "content": "看这个 [图片]", "image_urls": [str(fp)]},
+                {"message_id": "2", "ts": 101.0, "sender_name": "乙", "content": "文字无图"},
+            ]
+            prepared, urls = fu.prepare_judge_images(batch, max_images=4)
+            self.assertEqual(len(urls), 1)
+            self.assertTrue(urls[0].startswith("data:image/jpeg;base64,"))
+            self.assertIn("【图片1】", prepared[0]["content"])
+            self.assertNotIn("【图片", prepared[1]["content"])
+            # verify jpeg size compressed & <= max_side
+            raw = base64.b64decode(urls[0].split(",", 1)[1])
+            from io import BytesIO
+            with _PILImage.open(BytesIO(raw)) as im:
+                self.assertEqual(max(im.size), 1024)
+
+    def test_parser_natural_decline_vs_unparseable_script_and_prompt_vision(self) -> None:
+        d1 = fu.parse_judge_decision("不回复。这条标了回别人，不是我。")
+        self.assertFalse(d1["should_reply"])
+        self.assertEqual(d1["reason"], "skip_natural_decline")
+        # 模型直接写台词未包 JSON：仍保守 fail-silent，不乱发
+        d2 = fu.parse_judge_decision("坏了，文案撞衫了，还一撞撞仨😂")
+        self.assertFalse(d2["should_reply"])
+        self.assertEqual(d2["reason"], "unparseable_fail_silent")
+        sysp, _ = fu.build_judge_prompts(bot_names=["测试Bot"], bot_text="hi", batch_text="x")
+        self.assertIn("【图片N】", sysp)
+        self.assertIn("[Bot] 的图与捧场从严", sysp)
+        self.assertIn("不强制要求 @ 或引用本机器人", sysp)
+        self.assertIn("严禁直接替机器人编写回复台词", sysp)
+        for personal in ("星澜", "澜澜", "3909610392"):
+            self.assertNotIn(personal, sysp)
+
+    async def test_followup_judge_passes_image_urls_to_llm_generate(self) -> None:
+        import tempfile
+
+        from PIL import Image as _PILImage
+
+        from main import AttentionGatePlugin
+        with tempfile.TemporaryDirectory() as tmp:
+            fp = Path(tmp) / "a.jpg"
+            _PILImage.new("RGB", (400, 400), (10, 20, 30)).save(fp)
+            captured = {}
+
+            class _Resp:
+                completion_text = '{"should_reply": false, "reason": "图无关"}'
+
+            class _Ctx:
+                def get_provider_by_id(self, pid): return object()
+                async def llm_generate(self, **kw):
+                    captured.update(kw)
+                    return _Resp()
+
+            p = object.__new__(AttentionGatePlugin)
+            p.config = {"followup_judge_provider_id": "x/y", "followup_judge_timeout_seconds": 5}
+            p.context = _Ctx()
+            p._last_self_id = "12345"
+            p._bot_names = lambda: ["测试Bot"]
+            ledgers = []
+            p._ledger = lambda r: ledgers.append(r)
+            p._gate_mode = lambda: "enforce"
+            batch = [{"message_id": "1", "ts": time.time(), "sender_name": "甲", "content": "[图片]", "image_urls": [str(fp)], "presence": {"kind": "none"}}]
+            res = await p._followup_judge("999", "上句", batch, {"bot_ts": time.time() - 30})
+            self.assertEqual(res["reason"], "图无关")
+            self.assertIsNotNone(captured.get("image_urls"))
+            self.assertEqual(len(captured["image_urls"]), 1)
+            self.assertTrue(captured["image_urls"][0].startswith("data:image/jpeg;base64,"))
+            self.assertIn("【图片1】", captured["prompt"])
+            self.assertEqual(ledgers[0]["followup"]["image_count"], 1)
+
     def test_real_presence_dict_with_int_at_others_never_raises_and_tags_other(self) -> None:
         # 直接用线上真实 _presence 产出的 dict（其中 at_others 是 int 数量，at_other_ids 才是列表）
         # 构造 mock event 含 At(别的号) 和 Reply(别人的消息)

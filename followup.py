@@ -27,6 +27,7 @@ import re
 import time
 import uuid
 import weakref
+from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterable
 
 FOLLOWUP_WAKEUP_EXTRA = "attention_followup_wakeup"
@@ -191,8 +192,77 @@ def parse_judge_decision(text: Any) -> dict[str, Any]:
     upper = raw.upper().strip(" .。!！\n\r\t\"'`")
     if upper in ("SKIP", "NO", "FALSE", "不回复", "不回", "不接"):
         return {"should_reply": False, "reason": "skip_token"}
+    if re.match(r"^(不回复|不回|不接|不插话|保持沉默)[。，,\s]", raw):
+        return {"should_reply": False, "reason": "skip_natural_decline"}
     # fail-silent：无法解析的输出一律不触发回复
     return {"should_reply": False, "reason": "unparseable_fail_silent"}
+
+
+def _local_image_data_uri(path_str: str, max_side: int = 1024) -> str:
+    """读取本地图片并压缩为 JPEG data URI（避免大图撑爆视觉 token）。"""
+
+    import base64
+    import io
+
+    from PIL import Image as _PILImage
+
+    s = str(path_str or "").strip()
+    if s.startswith("file://"):
+        s = s[7:]
+    p = Path(s)
+    if not p.is_file():
+        return ""
+    with _PILImage.open(p) as im:
+        im = im.convert("RGB")
+        w, h = im.size
+        if max(w, h) > max_side:
+            scale = max_side / max(w, h)
+            im = im.resize((max(1, int(w * scale)), max(1, int(h * scale))), _PILImage.LANCZOS)
+        buf = io.BytesIO()
+        im.save(buf, format="JPEG", quality=80)
+        b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+        return f"data:image/jpeg;base64,{b64}"
+
+
+def prepare_judge_images(
+    batch: Iterable[dict[str, Any]],
+    *,
+    max_images: int = 4,
+    max_side: int = 1024,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """把批次中图片替换为【图片N】编号并返回对应的 image_urls 列表（本地转 base64，URL 直传）。"""
+
+    items = [dict(it) for it in batch if isinstance(it, dict)]
+    image_urls: list[str] = []
+    for it in items:
+        srcs = [str(x) for x in (it.get("image_urls") or []) if str(x).strip()][:3]
+        if not srcs:
+            continue
+        content = str(it.get("content") or "")
+        out: list[str] = []
+        pos = 0
+        for src in srcs:
+            p = content.find("[图片]", pos)
+            if p < 0:
+                break
+            out.append(content[pos:p])
+            uri = ""
+            try:
+                if src.startswith("data:image/") or src.startswith("http://") or src.startswith("https://"):
+                    uri = src
+                else:
+                    uri = _local_image_data_uri(src, max_side=max_side)
+            except Exception:  # noqa: BLE001
+                uri = ""
+            if uri and len(image_urls) < max_images:
+                image_urls.append(uri)
+                out.append(f"【图片{len(image_urls)}】")
+            else:
+                out.append("[图片(未附图)]")
+            pos = p + len("[图片]")
+        out.append(content[pos:])
+        it["content"] = "".join(out)
+    return items, image_urls
 
 
 def clean_quote_tags(text: Any) -> str:
@@ -243,29 +313,36 @@ def build_judge_prompts(
         "虚构规章/协议/委员会/认证头衔/盖章罚款的设定接龙与互捧；一字多义或术语排比接龙；"
         "面向群体的喊口号/全局性呼吁（容易引来其他 Bot 合唱刷屏）；运行状态、报错文本。\n"
         "3. 话题无关：话题已明显偏转到与本机器人无关的新话题，或只是在问别人某个封闭的事务状态（不涉及本机器人本身）。\n"
-        "4. 图片的时序与图文配对不符（务必看“上句后 +Xs”秒数判断）：\n"
-        "   - 物理时序不符：图片距机器人上句极短（如“上句后+0.5s”，不足约 2 秒），人根本来不及看完上句再去找图，"
-        "说明是碰巧同时发出的无关消息，判 false；\n"
-        "   - 图文绑定别人：图片在几秒内紧跟/伴随着【同一个人的一条文字】（那个人不是本机器人），说明图配的是那条文字；"
-        "若那条文字与机器人无关，这张图也是无关的，判 false。\n"
+        "4. 图片相关性不符（直接看附带原图内容判断，不要靠延时盲猜）：\n"
+        "   - 看图内容判相关性：消息里标了【图片N】的图就是随请求附给你的第 N 张图片，"
+        "请直接看图片内容判断它是否回应上句或承接话题——若图片明显无关、是在给别人配图、或只是群友间互刷图，判 false；\n"
+        "   - 图文绑定别人：图片紧跟着【同一个发话人的一条无关文字】发出，图配的是那段话而不是本机器人时，判 false；\n"
+        "   - 时序辅助参考：距上句不足约 2 秒（如“上句后+0.5s”）发出的未附原图消息，若与上句内容也无关联，属碰巧同时发出判 false；\n"
+        "   - [Bot] 的图与捧场从严：标了 [Bot] 的其它 Bot 发来的图片、捧场感叹、同义翻梗，不适用真人的宽松看图放行——"
+        "除非图片或内容有明确针对本机器人的新观点/真问题，否则判 false。\n"
         "\n"
         "【判 true（放行给第 2 段主模型自行决定发话或 keep_silent）】\n"
-        "1. 回应机器人的真实反驳或新观点：针对机器人的话给出不同意见、明确区分或新论据（不是换词附和）。\n"
-        "2. 顺机器人的梗开玩笑或互动（不是附和复述）：调侃本机器人、引用本机器人的话接着打趣、跟机器人玩互动动作——"
+        "不强制要求 @ 或引用本机器人：即使没有 @ 或引用，只要内容、语气或【图片N】明显是在接机器人的话或话题就可以判 true。\n"
+        "1. 回应机器人的真实观点/调侃：针对机器人的话给出不同意见、明确区分、新论据，或直接对机器人的结论做调侃反驳——"
+        "（注意区分：对机器人观点本身的反驳/调侃可接；只对措辞口气/道理做赏析点评、换词附和的才叫元评论）。\n"
+        "2. 顺机器人的梗开玩笑或互动（不是附和复述）：真人调侃本机器人、引用本机器人的话接着打趣、跟机器人玩互动动作——"
         "即便“可接可沉默”，也判 true 放行交第 2 段决定。\n"
-        "3. 同人合理延时的图片/表情包：与机器人有过对话的【同一个发话人】在合理反应延时之后（非秒发）单独发来的图/表情，"
-        "且没有绑定别人的无关文字——判 true 放行让第 2 段看图判断。\n"
+        "3. 看图确认相关的真人图片/表情包：你已能看到附带的【图片N】原图——若图片内容本身确实在回应上句、接梗、"
+        "提供上句问题的答案或图里有新信息，且不是绑定别人的无关内容，判 true 放行让第 2 段结合图判断。\n"
         "4. 涉及本机器人的问题或开放有趣的问题：问题直接涉及本机器人（如问“这是新猫吗”），或是开放有趣、能让人想答的问题（如开放选择题）。\n"
         "\n"
-        "输入标记说明：行内“上句后+Xs”是该消息距机器人上句发出的秒数；[回我] 表示 @ 或引用了本机器人；"
+        "输入标记说明：行内“上句后+Xs”是该消息距机器人上句发出的秒数；"
         "[回我] 表示明确 @ 或引用了本机器人，[回别人] 表示明确引用或 @ 的是别的 QQ 号（别的群友或别的 Bot），"
         "看到 [回别人] 就不要把它当成对本机器人的回应！"
         "[Bot] 标签只表示『说话者本人是其它 AI 机器人账号』，不代表它在回复你！"
         "例如群友对某个标 [Bot] 的账号说谢谢、贴图或道谢，随后该 [Bot] 回复『不客气』——这是群友和那个 Bot 在双向互动，"
         "跟本机器人无关（不要因为内容里提到尾巴/摸头等动作词就误认成在接你），此类情况判 false。"
         "【此前背景】是本窗口前几档已出现但未触发回复的旧消息，仅供理解上下文指代，重点判断【本次新消息】。\n"
-        '只输出 JSON，不要输出任何解释或 markdown 代码块：{"should_reply": true或false, "reason": "一句话原因"}'
+        "输出硬性要求：你是守门员不是回复者——严禁直接替机器人编写回复台词，严禁输出任何解释文字；"
+        "只输出 JSON 对象，不要 markdown 代码块：\n"
+        '{"should_reply": true或false, "reason": "一句话原因"}'
         )
+
     )
 
     parts = []
@@ -498,6 +575,9 @@ class FollowUpManager:
             "presence": record.get("presence") if isinstance(record.get("presence"), dict) else {},
             "at_other": bool(at_other),
             "is_other_bot": bool(in_other_bots),
+            "image_urls": [
+                str(u) for u in (record.get("image_local_paths") or record.get("image_urls") or []) if str(u)
+            ][:4],
         }
         if in_other_bots:
             self.stats["bot_messages_tagged"] = int(self.stats.get("bot_messages_tagged", 0)) + 1

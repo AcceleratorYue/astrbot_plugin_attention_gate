@@ -21,6 +21,7 @@ import datetime as _dt
 import hashlib
 import json
 import math
+import os
 import re
 import time
 import urllib.error
@@ -187,7 +188,7 @@ except ImportError:  # 兼容测试直接 import main 的场景
 decide_answers = decide_legacy
 
 PLUGIN_NAME = "astrbot_plugin_attention_gate"
-VERSION = "0.14.6"
+VERSION = "0.14.7"
 LOG = f"[{PLUGIN_NAME}]"
 
 DEFAULT_JEV_URL = "https://api.typesafe.ai/v1"
@@ -1199,13 +1200,18 @@ class AttentionGatePlugin(Star):
             text = "[非文本消息]"
         reply_to = ""
         image_urls: list[str] = []
+        image_local_paths: list[str] = []
         for comp in event.get_messages() or []:
             if isinstance(comp, Reply):
                 reply_to = str(getattr(comp, "id", "") or "")
             elif isinstance(comp, Image):
-                source = getattr(comp, "url", None) or getattr(comp, "file", None)
+                local_file = str(getattr(comp, "file", None) or "")
+                source = getattr(comp, "url", None) or local_file
                 if source:
                     image_urls.append(str(source))
+                local_candidate = local_file if local_file and os.path.isfile(local_file) else str(source or "")
+                if local_candidate:
+                    image_local_paths.append(local_candidate)
         return {
             "ts": time.time(),
             "time": _now_text(),
@@ -1217,6 +1223,7 @@ class AttentionGatePlugin(Star):
             "content": text,
             "reply_to": reply_to,
             "image_urls": image_urls,
+            "image_local_paths": image_local_paths,
             "is_self": sender_id == str(event.get_self_id() or ""),
             "is_bot": False,
         }
@@ -2612,8 +2619,12 @@ class AttentionGatePlugin(Star):
         ti = extra.get("trigger_info") if isinstance(extra.get("trigger_info"), dict) else {}
         bg_msgs = extra.get("bg_msgs") if isinstance(extra.get("bg_msgs"), list) else []
         self_qq = str(getattr(self, "_last_self_id", "") or "")
+        judge_image_urls: list[str] = []
         try:
-            batch_text, kept = followup_mod.format_batch_lines(batch, bot_ts=bot_ts, self_qq=self_qq)
+            prepared_batch, judge_image_urls = await asyncio.to_thread(
+                followup_mod.prepare_judge_images, batch, max_images=4, max_side=1024
+            )
+            batch_text, kept = followup_mod.format_batch_lines(prepared_batch, bot_ts=bot_ts, self_qq=self_qq)
             if not kept:
                 return {"should_reply": False, "reason": "empty_batch"}
             if not provider_id:
@@ -2670,6 +2681,7 @@ class AttentionGatePlugin(Star):
                     chat_provider_id=provider_id,
                     prompt=user_prompt,
                     system_prompt=system_prompt,
+                    image_urls=judge_image_urls or None,
                     tools=None,
                     fallback_provider_ids=[],
                 ),
@@ -2701,6 +2713,7 @@ class AttentionGatePlugin(Star):
             "stage": "judge",
             "batch_count": len(kept),
             "provider_id": provider_id,
+            "image_count": len(judge_image_urls),
             "bot_text_preview": bot_text_preview,
             "batch_preview": batch_preview,
             "judge_reason": decision["reason"],
