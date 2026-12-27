@@ -57,7 +57,7 @@ class ForwardReaderIntegrationTests(unittest.IsolatedAsyncioTestCase):
         class _Svc:
             async def summarize_event(self, e, max_chars=None): return "[合并转发·共3条] 张三：看这个 / 李四：[图片] 笑死"
         async def _req(pid, sid, timeout=0):
-            self.assertEqual(pid, "acceleratoryue/astrbot_plugin_forward_reader")
+            self.assertIn(pid, ("acceleratoryue/astrbot_plugin_better_qq_chat", "acceleratoryue/astrbot_plugin_forward_reader"))
             self.assertEqual(sid, "forward-reader")
             self.assertEqual(timeout, 0)
             return _Svc()

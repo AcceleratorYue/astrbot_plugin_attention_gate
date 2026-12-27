@@ -188,7 +188,7 @@ except ImportError:  # 兼容测试直接 import main 的场景
 decide_answers = decide_legacy
 
 PLUGIN_NAME = "astrbot_plugin_attention_gate"
-VERSION = "0.14.9"
+VERSION = "0.14.10"
 LOG = f"[{PLUGIN_NAME}]"
 
 DEFAULT_JEV_URL = "https://api.typesafe.ai/v1"
@@ -1319,19 +1319,25 @@ class AttentionGatePlugin(Star):
     # ------------------------------------------------------------------
 
     async def _get_forward_reader_service(self):
-        """零等待获取 forward-reader 官方插件服务句柄（未安装或重载窗口期安全返回 None）。"""
+        """零等待获取 forward-reader 官方插件服务句柄：优先查新宿主 better_qq_chat，未命中回退独立 forward_reader。"""
         try:
             reg = getattr(self.context, "service", None)
             req = getattr(reg, "require", None)
             if not callable(req):
                 return None
-            return await req(
+            for pid in (
+                "acceleratoryue/astrbot_plugin_better_qq_chat",
                 "acceleratoryue/astrbot_plugin_forward_reader",
-                "forward-reader",
-                timeout=0,
-            )
+            ):
+                try:
+                    svc = await req(pid, "forward-reader", timeout=0)
+                    if svc is not None:
+                        return svc
+                except Exception:  # noqa: BLE001
+                    continue
         except Exception:  # noqa: BLE001
-            return None
+            pass
+        return None
 
     async def _enrich_record_forward_summary(
         self, record: dict[str, Any], event: AstrMessageEvent, max_chars: int = 320

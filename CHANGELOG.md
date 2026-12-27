@@ -1,3 +1,7 @@
+## 0.14.10 (2026-12-27)
+
+合并转发阅读服务迁移兼容：`forward_reader` 已整合进 `astrbot_plugin_better_qq_chat` v0.5.0 套件。`_get_forward_reader_service` 改为**先查新宿主 `acceleratoryue/astrbot_plugin_better_qq_chat` 的 `forward-reader` 服务，未命中再回退查独立旧插件 `forward_reader`**（均 `timeout=0` 零等待）——因此旧插件下线、切换先后顺序均不会导致服务调用断档，独立 `forward_reader` 未合并前也完全向后兼容。
+
 # Changelog
 
 ## 0.14.9 (2026-12-27)
