@@ -188,7 +188,7 @@ except ImportError:  # 兼容测试直接 import main 的场景
 decide_answers = decide_legacy
 
 PLUGIN_NAME = "astrbot_plugin_attention_gate"
-VERSION = "0.14.7"
+VERSION = "0.14.8"
 LOG = f"[{PLUGIN_NAME}]"
 
 DEFAULT_JEV_URL = "https://api.typesafe.ai/v1"
@@ -3113,6 +3113,20 @@ class AttentionGatePlugin(Star):
             f"目标消息 ID：{target.get('message_id')}，发送者：{target.get('sender_name')}。\n"
             f"目标内容：{target.get('content')}\n"
         )
+        q_info = target.get("_quoted_info") if isinstance(target.get("_quoted_info"), dict) else None
+        if q_info and (q_info.get("content") or q_info.get("image_sources")):
+            q_imgs = q_info.get("image_sources") or []
+            q_img_note = (
+                f"（原消息含 {len(q_imgs)} 张图片，已将原图附在下方图片列表最前面，即【引用图1】…【引用图{len(q_imgs)}】，请直接看图）"
+                if q_imgs else ""
+            )
+            prompt += (
+                "【目标消息引用的原消息——本次要求你回应/评价的核心对象】\n"
+                f"原消息作者：{q_info.get('sender_name') or '群友'}（消息ID {q_info.get('message_id')}）\n"
+                f"原消息内容：{q_info.get('content')}{q_img_note}\n"
+                "锚定提醒：对方用「引用」特意指回了上面这条原消息，你要评价、回应或接话的核心就是它（以及其中的原图），"
+                "而不是在这之后紧接着插进来的表情包、图片或其它新话题。后续新插进来的内容仅供感受气氛，不要把评论对象搞混。\n"
+            )
         turn = target.get("turn") or []
         if isinstance(turn, list) and len(turn) > 1:
             prompt += (
@@ -3287,6 +3301,81 @@ class AttentionGatePlugin(Star):
             return None
         return None
 
+    async def _resolve_quoted_record(self, group_id: str, record: dict[str, Any]) -> dict[str, Any] | None:
+        """解析触发消息所引用（Reply）的原消息，返回其作者、文本与图片源列表。"""
+
+        reply_to = str(record.get("reply_to") or "").strip()
+        if not reply_to:
+            m = re.search(r"\[(?:引用|quote)[:：](\d{4,})\]", str(record.get("content") or ""))
+            if m:
+                reply_to = m.group(1)
+        if not reply_to:
+            return None
+
+        def _from_dict(r: dict[str, Any]) -> dict[str, Any]:
+            imgs = r.get("image_local_paths") or r.get("image_urls") or []
+            content = str(r.get("content") or "").strip()
+            return {
+                "message_id": str(r.get("message_id") or reply_to),
+                "sender_name": str(r.get("sender_name") or ""),
+                "sender_id": str(r.get("sender_id") or ""),
+                "content": content[:600],
+                "image_sources": [str(x) for x in imgs if str(x)][:4],
+            }
+
+        try:
+            for item in reversed(list(self._state(group_id).get("buffer") or [])):
+                if str(item.get("message_id") or "") == reply_to and isinstance(item, dict):
+                    return _from_dict(item)
+        except Exception:  # noqa: BLE001
+            pass
+
+        # 本地缓冲未命中时用平台只读接口限时拉取原消息（非模型调用）
+        try:
+            bot = None
+            try:
+                platforms = self.context.platform_manager.get_insts()
+                for p in platforms or []:
+                    if str(getattr(p, "name", "")) != "webchat":
+                        bot = p
+                        break
+            except Exception:  # noqa: BLE001
+                bot = None
+            if bot is None or not hasattr(bot, "call_action"):
+                return None
+            mid_val: Any = int(reply_to) if reply_to.isdigit() else reply_to
+            raw = await asyncio.wait_for(bot.call_action("get_msg", message_id=mid_val), timeout=3.0)
+            data = raw.get("data") if isinstance(raw, dict) and isinstance(raw.get("data"), dict) else raw
+            if not isinstance(data, dict):
+                return None
+            sender = data.get("sender") or {}
+            sname = str(sender.get("card") or sender.get("nickname") or data.get("sender_id") or "")
+            sid = str(data.get("user_id") or data.get("sender_id") or sender.get("user_id") or "")
+            texts: list[str] = []
+            imgs: list[str] = []
+            msg_parts = data.get("message") if isinstance(data.get("message"), list) else []
+            for seg in msg_parts:
+                if not isinstance(seg, dict):
+                    continue
+                tp = str(seg.get("type") or "")
+                dat = seg.get("data") or {}
+                if tp == "text":
+                    texts.append(str(dat.get("text") or ""))
+                elif tp == "image":
+                    src = str(dat.get("path") or dat.get("file") or dat.get("url") or "")
+                    if src and Path(src).is_file():
+                        imgs.append(src)
+                    elif dat.get("url"):
+                        imgs.append(str(dat.get("url")))
+                    elif src:
+                        imgs.append(src)
+            content = ("".join(texts).strip() or (f"[图片x{len(imgs)}]" if imgs else ""))
+            if not content and not imgs:
+                return None
+            return {"message_id": reply_to, "sender_name": sname, "sender_id": sid, "content": content, "image_sources": imgs[:4]}
+        except Exception:  # noqa: BLE001
+            return None
+
     async def _commit_active_dispatch(
         self,
         event: AstrMessageEvent,
@@ -3300,6 +3389,12 @@ class AttentionGatePlugin(Star):
         sender_id = str(record.get("sender_id") or "")
         # 先完成可能失败的 provider/prompt 步骤，再一次性写入节奏状态。
         # 这样 provider 失败时不需要回滚 dispatches/cooldown，避免额度泄漏。
+        try:
+            record["_quoted_info"] = await self._resolve_quoted_record(group_id, record)
+            if record["_quoted_info"]:
+                event.set_extra("attention_quoted_info", record["_quoted_info"])
+        except Exception:  # noqa: BLE001
+            record["_quoted_info"] = None
         provider_id = await self._force_main_chat_provider(event)
         prompt = self._dispatch_prompt(group_id, state, record, reason)
         dispatch_now = time.time()
@@ -4717,6 +4812,73 @@ class AttentionGatePlugin(Star):
     # 统一消息发送门控：dry-run / 真实窗口
     # ------------------------------------------------------------------
     # 放在最高优先级，确保能先于其它发送类 hook 看到请求。
+    @filter.on_llm_request(priority=999999)
+    async def on_proactive_quoted_images(
+        self, event: AstrMessageEvent, req: ProviderRequest
+    ) -> None:
+        """主动回复时把目标消息「引用的原消息图片」放到图片列表最前面并写入编号说明。"""
+
+        try:
+            mark = event.get_extra(TRIGGER_MARK_EXTRA)
+            if not isinstance(mark, dict) or not mark:
+                return
+            group_id = str(event.get_group_id() or "")
+            target_id = str(event.get_extra(TRIGGER_TARGET_EXTRA) or mark.get("target_message_id") or "")
+            state = self._state(group_id)
+            target = None
+            for item in reversed(list(state.get("buffer") or [])):
+                if str(item.get("message_id") or "") == target_id:
+                    target = item
+                    break
+            q_info = event.get_extra("attention_quoted_info")
+            if not isinstance(q_info, dict) or not q_info:
+                q_info = target.get("_quoted_info") if target and isinstance(target.get("_quoted_info"), dict) else None
+            if not q_info and target is not None:
+                try:
+                    q_info = await self._resolve_quoted_record(group_id, target)
+                except Exception:  # noqa: BLE001
+                    q_info = None
+            srcs = (q_info or {}).get("image_sources") or []
+            if not srcs:
+                return
+            from followup import _local_image_data_uri
+
+            quoted_uris: list[str] = []
+            for s in srcs[:3]:
+                s_str = str(s or "").strip()
+                if not s_str:
+                    continue
+                try:
+                    if s_str.startswith("data:image/") or s_str.startswith("http://") or s_str.startswith("https://"):
+                        quoted_uris.append(s_str)
+                    else:
+                        uri = await asyncio.to_thread(_local_image_data_uri, s_str, 1024)
+                        if uri:
+                            quoted_uris.append(uri)
+                except Exception:  # noqa: BLE001
+                    continue
+            if not quoted_uris:
+                return
+            existing = [str(u) for u in (getattr(req, "image_urls", None) or []) if str(u)]
+            merged = list(quoted_uris)
+            for u in existing:
+                if u not in merged:
+                    merged.append(u)
+            req.image_urls = merged[:8]
+            prompt_txt = str(getattr(req, "prompt", "") or "")
+            if "【引用图1】" not in prompt_txt:
+                try:
+                    req.prompt = (
+                        f"【图片顺序说明】本次消息图片列表最前面的 {len(quoted_uris)} 张是你被引用原消息里的原图"
+                        f"（【引用图1】至【引用图{len(quoted_uris)}】），优先针对它们回应；后面的图片才是群里的其它配图或表情。\n"
+                        + prompt_txt
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+            logger.info("%s 主动回复已挂载被引用原图 %s 张至图片列表首位", LOG, len(quoted_uris))
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("%s 挂载被引用图片失败: %s", LOG, exc)
+
     @filter.on_waiting_llm_request(priority=900000)
     async def on_send_gate_waiting(self, event: AstrMessageEvent) -> None:
         await self._send_gate.observe_waiting(event)

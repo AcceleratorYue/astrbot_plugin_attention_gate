@@ -31,6 +31,68 @@ def _rec(mid: str, content: str, sender: str = "群友A", sid: str = "111", kind
     }
 
 
+class QuotedContextResolveTests(unittest.IsolatedAsyncioTestCase):
+    def _plugin_with_buffer(self, buf):
+        from main import AttentionGatePlugin
+        p = object.__new__(AttentionGatePlugin)
+        p.config = {}
+        p._states = {"g1": {"buffer": buf}}
+        return p
+
+    async def test_resolve_quoted_from_buffer_and_dispatch_prompt_contains_quote(self) -> None:
+        import tempfile
+
+        from PIL import Image as _PILImage
+
+        from main import TRIGGER_MARK_EXTRA, TRIGGER_TARGET_EXTRA, ProviderRequest
+        with tempfile.TemporaryDirectory() as tmp:
+            fp = Path(tmp) / "mc.png"
+            _PILImage.new("RGB", (300, 300), (90, 90, 90)).save(fp)
+            buf = [
+                {"message_id": "113502442", "sender_id": "u2", "sender_name": "白头", "content": "[图片]", "image_local_paths": [str(fp)], "image_urls": [str(fp)]},
+                {"message_id": "2114338650", "sender_id": "u2", "sender_name": "白头", "content": "[引用消息] 来个肥鱼评价一下", "reply_to": "113502442", "image_urls": []},
+            ]
+            p = self._plugin_with_buffer(buf)
+            target = dict(buf[1])
+            target["_quoted_info"] = await p._resolve_quoted_record("g1", target)
+            self.assertIsNotNone(target["_quoted_info"])
+            self.assertEqual(target["_quoted_info"]["content"], "[图片]")
+            self.assertEqual(len(target["_quoted_info"]["image_sources"]), 1)
+            p._proactive_reply_mode = lambda: "auto"
+            p._cfg("context_window", 20)
+            prompt = p._dispatch_prompt("g1", p._state("g1"), target, "semantic:mention(value=2.19)")
+            self.assertIn("【目标消息引用的原消息", prompt)
+            self.assertIn("白头", prompt)
+            self.assertIn("不要把评论对象搞混", prompt)
+
+            # on_llm_request hook puts quoted image at front of req.image_urls before later emoji images
+            from types import SimpleNamespace
+            req = ProviderRequest()
+            req.prompt = "test prompt"
+            req.image_urls = ["http://later-meme-1.jpg", "http://later-meme-2.jpg"]
+            extra = {TRIGGER_MARK_EXTRA: {"plugin": "attention_gate"}, TRIGGER_TARGET_EXTRA: "2114338650", "attention_quoted_info": target["_quoted_info"]}
+            ev = SimpleNamespace(
+                get_group_id=lambda: "g1",
+                get_extra=lambda k, d=None: extra.get(k, d),
+            )
+            await p.on_proactive_quoted_images(ev, req)
+            self.assertEqual(len(req.image_urls), 3)
+            self.assertTrue(req.image_urls[0].startswith("data:image/jpeg;base64,"))
+            self.assertEqual(req.image_urls[1], "http://later-meme-1.jpg")
+            self.assertIn("【引用图1】", req.prompt)
+
+    async def test_non_proactive_event_images_untouched(self) -> None:
+        from types import SimpleNamespace
+
+        from main import ProviderRequest
+        p = self._plugin_with_buffer([])
+        req = ProviderRequest()
+        req.image_urls = ["http://keep.jpg"]
+        ev = SimpleNamespace(get_group_id=lambda: "g1", get_extra=lambda k, d=None: d)
+        await p.on_proactive_quoted_images(ev, req)
+        self.assertEqual(req.image_urls, ["http://keep.jpg"])
+
+
 class DelayedJudgeCooldownRegressionTests(unittest.IsolatedAsyncioTestCase):
     def _make(self, *, reserved_offset=360.0, external_offset=None, act=True, reason="semantic:score(2.10>=1.65)"):
         import time as _t
