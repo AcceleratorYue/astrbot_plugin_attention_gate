@@ -1,3 +1,7 @@
+## 0.14.12 (2026-12-28)
+
+修复 `v0.14.11` 续聊目标对齐字段在 `FollowUpManager._safe_judge` 被过滤掉的遗漏：`_safe_judge` 原先只透传 `should_reply` 和 `reason`，导致判别模型指定的 `target_message_id` 未到达 `select_followup_target`（退化为纯兜底启发式；文字梗大多能对上，但纯图片目标可能偏离）。本版在 `_safe_judge` 返回字典中补齐 `target_message_id` 透传，并补充「模型指定目标与启发式兜底故意不同」的端到端防回归测试确保不被兜底掩盖。
+
 ## 0.14.11 (2026-12-27)
 
 修复续聊跟进「判 A 回 B」目标错位 bug：此前第 1 段判别（Kimi）只输出 `should_reply` 与 `reason`，而续聊投递代码 `FollowUpManager` 直接把批次 `kept` 中**第一条非 `at_one` 的消息**硬设为 `target_record`——经常出现判别理由在接某位真人的梗、提示词「形式说明」却写「你要回的是（同批第一条或某 [Bot] 账号）的那条消息」的自相矛盾，全靠第 2 段主模型自行纠偏才偶尔回对。

@@ -103,6 +103,16 @@ class FollowupTargetSelectionTests(unittest.TestCase):
         )
         self.assertEqual(target["message_id"], "m2")
 
+    def test_safe_judge_preserves_target_message_id_not_stripped(self) -> None:
+        """Regression: _safe_judge previously dropped target_message_id so fallback always ran."""
+
+        async def fake_judge(group_id, bot_text, batch, extra=None):
+            return {"should_reply": True, "reason": "接图片", "target_message_id": "m_first"}
+
+        mgr = fu.FollowUpManager(cfg=lambda k, d=None: d, judge_fn=fake_judge, reply_fn=None)
+        out = asyncio.run(mgr._safe_judge("g", "bt", [{"content": "x"}]))
+        self.assertEqual(out.get("target_message_id"), "m_first")
+
     def test_followup_manager_end_to_end_passes_selected_target_record(self) -> None:
         asyncio.run(self._run_e2e())
 
@@ -130,9 +140,11 @@ class FollowupTargetSelectionTests(unittest.TestCase):
         holder: dict = {}
 
         async def judge_fn(group_id: str, bt: str, batch: list[dict]) -> dict:
+            # Deliberately pick the FIRST message (1847402393) while reason mentions human pun —
+            # heuristic fallback would pick 1269773125, so receiving 1847402393 proves passthrough.
             return {
                 "should_reply": True,
-                "target_message_id": "1269773125",
+                "target_message_id": "1847402393",
                 "reason": "群友接续“没关”玩梗",
             }
 
@@ -188,8 +200,8 @@ class FollowupTargetSelectionTests(unittest.TestCase):
                 pass
 
         self.assertTrue(captured_targets, "follow-up reply_fn should have been called")
-        self.assertEqual(captured_targets[0]["message_id"], "1269773125")
-        self.assertEqual(captured_targets[0]["sender_name"], "群友甲")
+        self.assertEqual(captured_targets[0]["message_id"], "1847402393")
+        self.assertEqual(captured_targets[0]["sender_name"], "机器人乙")
         self.assertIn("没关就是开了", captured_prompts[0])
 
 

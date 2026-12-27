@@ -939,6 +939,7 @@ class FollowUpManager:
         return {
             "should_reply": bool(decision.get("should_reply")),
             "reason": str(decision.get("reason") or "")[:120],
+            "target_message_id": str(decision.get("target_message_id") or "")[:64],
         }
 
     async def _run_session(self, group_id: str, gen: int) -> None:
