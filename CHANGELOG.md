@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.14.6 (2026-12-27)
+紧急修复 `at_others` 字段类型误读（int 被当列表迭代）导致含 @ 他人的窗口批次抛 `TypeError` 并静默漏判的问题。
+
+### 线上证据（作者要求复验续聊窗口时发现）
+昨晚至今 `astrbot.log` 中出现 **87 次** `续聊窗口 judge ... reason=judge_error:TypeError`（16 时起至今），但 JSONL 台账中 `followup_judge_error` 记录为 **0 条**。根因：
+- 线上 `_presence` 字典里 `at_others` 是 **int 计数**（`len(at_others)`），QQ 列表键名是 `at_other_ids`；
+- `0.14.3` 在 `format_batch_lines` 写入了 `for x in pres.get('at_others') or []:`——当窗口内任一消息 `@` 别人使 `at_others >= 1` 时直接抛 `TypeError: 'int' object is not iterable`；
+- 该异常发生在 `_followup_judge` 的台账 `try` 块**之前**，冒泡到外层 `_safe_judge` 被吞为 `judge_error:TypeError` 当 NO 返回——**这批窗口根本没调用模型、没写台账就被误判为不接话**，而 `at_others=0` 的批次才正常。旧测试因 mock 的 `at_others` 误写成列表而未能暴露。
+
+### 修复
+- `format_batch_lines` 优先读取列表键 `at_other_ids`（`at_others` 仅在它是列表/元组/集合时才兼容读取，绝不迭代 int）；对象判断同时保留 `kind` 兜底；
+- `_followup_judge` 把批次/背景格式化与 `build_judge_prompts` 一并纳入写错误台账的 `try` 保护：以后任何输入构造异常都会写 `followup_judge_error`（`stage: format`）并打 WARNING 日志，不再出现「日志报错但台账失明」。
+
+### 测试
+修正原 mock 的 `at_others` 类型，并新增使用 AstrBot 真 `At` 组件调用真实 `_presence` 的集成测试（断言 `at_others` 为 int 时不抛错且正确标 `[回别人]`）。全量测试通过（确认退出码为 0），ruff 通过。
+
 ## 0.14.5 (2026-12-26)
 紧急修复 0.14.4 引入的「自预占冷却自锁」导致主动回复全部无法触发的问题。
 

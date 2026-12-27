@@ -116,7 +116,12 @@ def format_batch_lines(
         is_mine = bool(at_me_flag or quote_me_flag)
         # 判断本行是否指向别人（引用他人、@他人、裸@别人）且没有指向本机器人
         other_qqs: set[str] = set()
-        for x in pres.get("at_others") or []:
+        # 线上 _presence 中 at_others 是【数量 int】，列表键为 at_other_ids（兼容 at_others 为列表的旧测试输入）
+        raw_at_ids = pres.get("at_other_ids")
+        if not isinstance(raw_at_ids, (list, tuple, set)):
+            cand = pres.get("at_others")
+            raw_at_ids = cand if isinstance(cand, (list, tuple, set)) else []
+        for x in raw_at_ids:
             s = str(x or "").strip()
             if s and s != sq:
                 other_qqs.add(s)

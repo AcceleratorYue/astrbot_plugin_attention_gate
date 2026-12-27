@@ -287,13 +287,32 @@ class FollowUpFunctionTests(unittest.TestCase):
         self.assertIn("源话", usr)
         self.assertIn("此前背景", usr)
 
+    def test_real_presence_dict_with_int_at_others_never_raises_and_tags_other(self) -> None:
+        # 直接用线上真实 _presence 产出的 dict（其中 at_others 是 int 数量，at_other_ids 才是列表）
+        # 构造 mock event 含 At(别的号) 和 Reply(别人的消息)
+        import main as _m
+        from main import AttentionGatePlugin
+        class _Reply:
+            def __init__(self, sid): self.sender_id = sid
+        class _Ev:
+            def get_messages(self):
+                return [_Reply("3974638094"), _m.At(qq="3974638094")]
+        pres = AttentionGatePlugin._presence(_Ev(), "3909610392")
+        self.assertIsInstance(pres["at_others"], int)
+        self.assertEqual(pres["at_others"], 1)
+        item = {"ts": 1000.0, "message_id": "m1", "sender_id": "11", "sender_name": "Fenger", "content": "[引用]@3974638094 尾巴翘起来了", "presence": pres}
+        txt, kept = fu.format_batch_lines([item], bot_ts=990.0, self_qq="3909610392")
+        self.assertEqual(len(kept), 1)
+        self.assertIn("[回别人]", txt)
+        self.assertNotIn("[回我]", txt)
+
     def test_screenshot_case_other_bot_quote_not_marked_as_reply_to_me(self) -> None:
         # 复刻用户截图：Fenger 引用并 @ 3974638094（别的 Bot 酒酿），随后酒酿标 [Bot] 回「不客气咩」
         batch = [
             {
                 "message_id": "476603294", "ts": 200.0, "sender_name": "Fenger", "sender_id": "11",
                 "content": "[引用:3974638094]@3974638094尾巴一摸就翘起来了，原来被摸",
-                "presence": {"kind": "quote_same", "at_bot": False, "quoted_bot": False, "quoted_other": True, "quoted_id": "3974638094", "at_others": ["3974638094"]},
+                "presence": {"kind": "quote_same", "at_bot": False, "quoted_bot": False, "quoted_other": True, "quoted_id": "3974638094", "at_others": 1, "at_other_ids": ["3974638094"]},
             },
             {
                 "message_id": "53026436", "ts": 210.0, "sender_name": "酒酿", "sender_id": "3974638094",
