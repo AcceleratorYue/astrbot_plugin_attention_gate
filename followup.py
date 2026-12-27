@@ -162,7 +162,7 @@ def parse_judge_decision(text: Any) -> dict[str, Any]:
 
     raw = str(text or "").strip()
     if not raw:
-        return {"should_reply": False, "reason": "empty_response"}
+        return {"should_reply": False, "reason": "empty_response", "target_message_id": ""}
     candidates = [raw]
     fenced = _FENCE_RE.search(raw)
     if fenced:
@@ -187,15 +187,21 @@ def parse_judge_decision(text: Any) -> dict[str, Any]:
                 value = False
         if isinstance(value, bool):
             reason = str(data.get("reason") or "").strip()[:120]
-            return {"should_reply": value, "reason": reason or ("yes" if value else "no")}
+            raw_target = data.get("target_message_id", data.get("target_id", data.get("message_id", "")))
+            target_id = re.sub(r"[^0-9A-Za-z_-]", "", str(raw_target or "").strip().lstrip("#"))[:64]
+            return {
+                "should_reply": value,
+                "reason": reason or ("yes" if value else "no"),
+                "target_message_id": target_id,
+            }
 
     upper = raw.upper().strip(" .。!！\n\r\t\"'`")
     if upper in ("SKIP", "NO", "FALSE", "不回复", "不回", "不接"):
-        return {"should_reply": False, "reason": "skip_token"}
+        return {"should_reply": False, "reason": "skip_token", "target_message_id": ""}
     if re.match(r"^(不回复|不回|不接|不插话|保持沉默)[。，,\s]", raw):
-        return {"should_reply": False, "reason": "skip_natural_decline"}
+        return {"should_reply": False, "reason": "skip_natural_decline", "target_message_id": ""}
     # fail-silent：无法解析的输出一律不触发回复
-    return {"should_reply": False, "reason": "unparseable_fail_silent"}
+    return {"should_reply": False, "reason": "unparseable_fail_silent", "target_message_id": ""}
 
 
 def _local_image_data_uri(path_str: str, max_side: int = 1024) -> str:
@@ -340,7 +346,9 @@ def build_judge_prompts(
         "【此前背景】是本窗口前几档已出现但未触发回复的旧消息，仅供理解上下文指代，重点判断【本次新消息】。\n"
         "输出硬性要求：你是守门员不是回复者——严禁直接替机器人编写回复台词，严禁输出任何解释文字；"
         "只输出 JSON 对象，不要 markdown 代码块：\n"
-        '{"should_reply": true或false, "reason": "一句话原因"}'
+        '{"should_reply": true或false, "target_message_id": "要接的那条消息ID（行内 # 后的数字，判 false 留空）", "reason": "一句话原因"}\n'
+        "target_message_id 填写规则：当 should_reply 为 true 时，必须填【本次新消息】中真正值得让机器人接的那一句的行首 # 后面的消息ID（不要把【此前背景】里的旧消息ID填进来）；"
+        "如果放行的原因是某群友接了梗/反驳了你，就填那个群友那条的 ID，不要顺手填同批里另一条无关的 [Bot] 附和或别人互相聊天的话。"
         )
 
     )
@@ -361,6 +369,107 @@ def build_judge_prompts(
         parts.append(f"【此前背景（前几档旧消息，仅供理解指代，不要专门回旧话）】\n{background_text}")
     parts.append(f"【本次新消息（重点判断这段）】\n{batch_text}")
     return system_prompt, "\n\n".join(parts)
+
+
+_TARGET_STOP_BIGRAMS = frozenset({
+    "的话", "一个", "什么", "这个", "就是", "不是", "没有", "可以", "我们", "你们", "你们", "自己",
+    "还有", "还是", "真的", "怎么", "这么", "那样", "如果", "因为", "所以", "但是", "只是", "现在",
+})
+
+
+def _extract_terms(text: str, limit: int = 16) -> list[str]:
+    raw = str(text or "")
+    terms: list[str] = []
+    # Explicitly quoted phrases in judge reason carry the highest signal (e.g. “没关”, “开了”)
+    quoted = re.findall(r"[“「『\"『]([^”」』\"』]{1,8})[”」』\"』]", raw)
+    clean_raw = re.sub(r"[“「『][^”」』]{1,12}[”」』]", " ", raw)
+    han = re.findall(r"[\u4e00-\u9fff]+", clean_raw)
+    bigrams: list[str] = []
+    for seg in han:
+        if len(seg) < 2:
+            continue
+        for i in range(len(seg) - 1):
+            bg = seg[i : i + 2]
+            if bg not in _TARGET_STOP_BIGRAMS and bg not in bigrams:
+                bigrams.append(bg)
+    for q in quoted:
+        q = q.strip()
+        if q and q not in terms:
+            terms.insert(0, q)
+    ordered = terms[: limit // 2] + bigrams[:limit]
+    return ordered
+
+
+def select_followup_target(
+    kept: list[dict[str, Any]],
+    decision: dict[str, Any] | None = None,
+    *,
+    bot_text: str = "",
+    self_qq: str = "",
+) -> dict[str, Any]:
+    """根据判别结果与消息内容选出续聊真正要接的目标记录，杜绝「判 A 回 B」。
+
+    1. 优先采纳判别模型给出的 target_message_id，但必须在 kept 中存在（拒绝幻觉 ID）；
+    2. 模型未给出或给出无效 ID 时，用确定性启发式打分：惩罚明确 @/引用别人的话与 [Bot] 杂音，
+       奖励命中判别理由关键词/引用短语、机器人上句核心词、明确指向本机器人的内容；同分取较新一条。
+    """
+    items = [it for it in (kept or []) if isinstance(it, dict)]
+    if not items:
+        return {}
+
+    decision = decision if isinstance(decision, dict) else {}
+    want_id = str(decision.get("target_message_id") or "").strip().lstrip("#")
+    if want_id:
+        for it in items:
+            if str(it.get("message_id") or "").strip() == want_id:
+                return it
+
+    reason = str(decision.get("reason") or "")
+    # Extract quoted phrases from reason separately (weight 5) vs general 2-grams (weight 1.5)
+    quoted = [q.strip() for q in re.findall(r"[“「『\"]([^”」』\"]{1,10})[”」』\"]", reason) if q.strip()]
+    reason_terms = [w for w in _extract_terms(reason, limit=20) if w not in quoted][:10]
+    bot_terms = _extract_terms(bot_text, limit=14)
+    sq = str(self_qq or "").strip()
+
+    best_it: dict[str, Any] = items[-1]
+    best_score = float("-inf")
+    for idx, it in enumerate(items):
+        pres = it.get("presence") if isinstance(it.get("presence"), dict) else {}
+        kind = str(pres.get("kind") or "")
+        content = str(it.get("content") or "")
+        score = 0.0
+
+        if kind in ("at_one", "at_many"):
+            score -= 8.0
+        if it.get("is_other_bot"):
+            score -= 6.0
+
+        is_at_me = bool(pres.get("at_bot")) or bool(pres.get("quoted_bot")) or kind == "at_bot"
+        if sq and (f"[At:{sq}]" in content or re.search(rf"\[引用[:：]\s*{re.escape(sq)}", content)):
+            is_at_me = True
+        if is_at_me and not it.get("is_other_bot"):
+            score += 4.0
+
+        content_flat = content.replace(" ", "")
+        for q in quoted:
+            if q and q.replace(" ", "") in content_flat:
+                score += 5.0
+        for w in reason_terms:
+            if w and w in content_flat:
+                score += 1.5
+        for w in bot_terms:
+            if w and w in content_flat:
+                score += 1.5
+
+        # Mild preference for real humans over bots when scores are tied
+        if not it.get("is_other_bot"):
+            score += 0.5
+        # Tiny recency tiebreak
+        score += idx * 0.01
+        if score > best_score:
+            best_score = score
+            best_it = it
+    return best_it
 
 
 def build_followup_reply_prompt(
@@ -932,12 +1041,10 @@ class FollowUpManager:
                     prompt = build_followup_reply_prompt(
                         bot_text, batch_text, str(decision.get("reason") or "")
                     )
-                    target_record = next(
-                        (
-                            item for item in kept
-                            if str((item.get("presence") or {}).get("kind") or "") != "at_one"
-                        ),
-                        kept[0],
+                    target_record = select_followup_target(
+                        kept,
+                        decision,
+                        bot_text=bot_text,
                     )
                     token = uuid.uuid4().hex[:12]
                     stop_signal = asyncio.Event()

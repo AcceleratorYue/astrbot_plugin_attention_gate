@@ -1,3 +1,14 @@
+## 0.14.11 (2026-12-27)
+
+修复续聊跟进「判 A 回 B」目标错位 bug：此前第 1 段判别（Kimi）只输出 `should_reply` 与 `reason`，而续聊投递代码 `FollowUpManager` 直接把批次 `kept` 中**第一条非 `at_one` 的消息**硬设为 `target_record`——经常出现判别理由在接某位真人的梗、提示词「形式说明」却写「你要回的是（同批第一条或某 [Bot] 账号）的那条消息」的自相矛盾，全靠第 2 段主模型自行纠偏才偶尔回对。
+
+### 改动
+1. **第 1 段判词直接指定目标消息 ID**：`build_judge_prompts` 要求判 `true` 时同时返回 `target_message_id`（即【本次新消息】行内 `#` 后的消息 ID，明确禁止填【此前背景】旧消息 ID 或无关的 `[Bot]` 附和）；`parse_judge_decision` 解析并清洗该字段（兼容 `#前缀` 与空值缺省）。
+2. **目标选择与校验 `select_followup_target`**：
+   - 优先采纳判别给出的 `target_message_id`，但**必须在本次批次 `kept` 中真实存在**（拒绝幻觉 ID / 旧背景 ID）；
+   - 模型未给出或 ID 无效时走确定性兜底打分：显著扣分明确 `at_one`/`at_many` 给别人发言的内容和 `[Bot]` 账号杂音，奖励命中判别理由中的引用短语（如“没关”“开了”）、机器人上句核心词以及明确指向本机器人的消息；同分取较新一条。
+3. **可观测性对齐**：续聊投递日志改为 `target=<mid> sender=<昵称>(<QQ>)` 一并输出；账本 `followup` 记录新增 `judge_target_message_id` 字段，便于复盘目标来源。
+
 ## 0.14.10 (2026-12-27)
 
 合并转发阅读服务迁移兼容：`forward_reader` 已整合进 `astrbot_plugin_better_qq_chat` v0.5.0 套件。`_get_forward_reader_service` 改为**先查新宿主 `acceleratoryue/astrbot_plugin_better_qq_chat` 的 `forward-reader` 服务，未命中再回退查独立旧插件 `forward_reader`**（均 `timeout=0` 零等待）——因此旧插件下线、切换先后顺序均不会导致服务调用断档，独立 `forward_reader` 未合并前也完全向后兼容。
