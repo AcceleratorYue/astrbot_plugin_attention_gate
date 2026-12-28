@@ -870,7 +870,7 @@ def build_overview(
     config_getter: Any = None,
     mode: str = "",
     version: str = "",
-    local_gate_status_getter: Any = None,
+    planner_status_getter: Any = None,
     followup_snapshot_getter: Any = None,
     chat_providers_getter: Any = None,
     store: Any = None,
@@ -912,7 +912,6 @@ def build_overview(
             "max_candidates": _opt_int(_config_value(config_getter, "candidate_pool_max", 8)) or 8,
             "override_margin": _opt_float(_config_value(config_getter, "candidate_pool_override_margin", 0.5)) or 0.0,
         },
-        "local_gate": build_local_gate_info(local_gate_status_getter),
         "planner": {"provider_id": _as_text(_config_value(config_getter, "judge_provider_id", "") or _config_value(config_getter, "followup_judge_provider_id", "")), "context_items": _opt_int(_config_value(config_getter, "planner_context_items", 14)) or 14},
         "followup": build_followup_info(config_getter, followup_snapshot_getter, now=current),
         "judge": {
@@ -1079,7 +1078,7 @@ def register_web_apis(
     decision_setter: Callable[[dict[str, Any]], Any] | None = None,
     decision_tester: Callable[[], Any] | None = None,
     data_dir_getter: Any = None,
-    local_gate_status_getter: Callable[[], Any] | None = None,
+    planner_status_getter: Callable[[], Any] | None = None,
     followup_snapshot_getter: Callable[[], Any] | None = None,
     chat_providers_getter: Callable[[], Any] | None = None,
     settings_setter: Callable[[dict[str, Any]], Any] | None = None,
@@ -1142,7 +1141,7 @@ def register_web_apis(
             config_getter=config_getter,
             mode=_as_text(_safe_call(mode_getter, "")),
             version=version,
-            local_gate_status_getter=local_gate_status_getter,
+            planner_status_getter=planner_status_getter,
             followup_snapshot_getter=followup_snapshot_getter,
             chat_providers_getter=chat_providers_getter,
             store=_resolve_store(),
@@ -1233,20 +1232,6 @@ def register_web_apis(
         except Exception as exc:  # noqa: BLE001
             return _respond(_failure("保存判断模型配置失败", exc))
         response: dict[str, Any] = {"ok": True}
-        if isinstance(result, dict):
-            response.update(result)
-        return _respond(response)
-
-    async def webui_decision_test() -> Any:
-        if not callable(decision_tester):
-            return _respond({"ok": False, "error": "判断模型测试接口未启用"})
-        try:
-            result = decision_tester()
-            if inspect.isawaitable(result):
-                result = await result
-        except Exception as exc:  # noqa: BLE001
-            return _respond(_failure("判断模型测试失败", exc))
-        response = {"ok": True, "cost_notice": "已发起 1 次真实判断模型调用（可能产生计费/token 消耗）"}
         if isinstance(result, dict):
             response.update(result)
         return _respond(response)

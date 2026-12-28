@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import sys
 import time
@@ -15,8 +14,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import planner as planner_mod  # noqa: E402
 from astrbot.api.message_components import Plain  # noqa: E402
+
 from main import AttentionGatePlugin  # noqa: E402
 
 

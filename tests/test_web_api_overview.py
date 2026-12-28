@@ -85,38 +85,19 @@ class OverviewBuilderTests(unittest.TestCase):
         self.assertEqual(res["traces"][0]["trace_id"], "t1")
 
     def test_build_overview_integrates_sections(self) -> None:
-        cfg = {
-            "judge_questions": [{"id": f"q{i}"} for i in range(11)],
-            "candidate_pool_mode": "enforce",
-            "followup_enabled": True,
-            "followup_after_main_reply": True,
-            "followup_backoff_seconds": [30, 60, 90],
-            "followup_judge_provider_id": "",
-        }
         ov = web_api.build_overview(
             data_dir_getter=lambda: self.root,
-            config_getter=cfg.get,
+            config_getter={"candidate_pool_mode": "enforce", "judge_provider_id": "chat1"}.get,
             mode="enforce",
-            version="0.13.0",
-            local_gate_status_getter=lambda: {"mode": "enforce", "threshold": 0.04, "model_valid": True},
-            followup_snapshot_getter=lambda: {
-                "stats": {"judge_yes": 2, "followup_sent": 1},
-                "bot_filter": {"other_bot_ids_count": 42},
-                "sessions": [
-                    {"group_id": "g1", "chain_depth": 0, "segment_seconds": 30.0, "elapsed_in_segment_s": 10.0, "buffer_count": 3, "pending_reply": False}
-                ],
-            },
+            version="0.15.0",
+            planner_status_getter=lambda: {"mode": "enforce"},
             chat_providers_getter=lambda: [{"id": "chat1", "model": "m1", "enabled": True}],
             now=self.now,
         )
         self.assertTrue(ov["ok"])
-        self.assertEqual(ov["version"], "0.13.0")
-        self.assertEqual(ov["judge"]["question_count"], 11)
-        self.assertEqual(ov["local_gate"]["mode"], "enforce")
-        self.assertEqual(ov["followup"]["config"]["judge_provider_label"], "跟随当前主聊模型")
-        self.assertEqual(ov["followup"]["active_sessions"][0]["next_judge_in_s"], 20.0)
-        self.assertEqual(ov["followup"]["stats"]["judge_yes"], 2)
-        self.assertEqual(ov["followup"]["bot_filter"]["other_bot_ids_count"], 42)
+        self.assertEqual(ov["version"], "0.15.0")
+        self.assertEqual(ov["planner"]["provider_id"], "chat1")
+        self.assertEqual(ov["judge"]["judge_provider_id"], "chat1")
         self.assertEqual(ov["chat_providers"][0]["id"], "chat1")
 
 

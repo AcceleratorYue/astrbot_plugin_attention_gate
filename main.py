@@ -407,6 +407,9 @@ class AttentionGatePlugin(Star):
             self._gate_mode(),
         )
         try:
+            stale_apis = getattr(self.context, "registered_web_apis", None)
+            if isinstance(stale_apis, list):
+                stale_apis[:] = [it for it in stale_apis if not (isinstance(it, tuple) and it and str(it[0]).startswith(f"/{PLUGIN_NAME}/webui"))]
             self._web_api_routes = register_web_apis(
                 self.context,
                 plugin_name=PLUGIN_NAME,
