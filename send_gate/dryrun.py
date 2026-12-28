@@ -931,7 +931,7 @@ class SendGateObserver:
                 not lane.jev_checked
                 and self._completeness_getter is not None
                 and lane.root_kind in (CHAT, CHAT_PRIVATE)
-                and self._bool("send_gate_jev_enable", False)
+                and self._bool("send_gate_llm_completeness_enable", False)
             ):
                 lane.jev_checked = True
                 text = self._lane_text(lane)
@@ -946,11 +946,11 @@ class SendGateObserver:
                 if jev_value is not None:
                     lane.jev_score = float(jev_value)
                     threshold = float(
-                        self._cfg("send_gate_jev_complete_threshold", 0.65)
+                        self._cfg("send_gate_llm_complete_threshold", 0.65)
                     )
                     if lane.jev_score < threshold:
                         extra_wait = self._int(
-                            "send_gate_jev_incomplete_wait_seconds", 2, 0
+                            "send_gate_llm_incomplete_wait_seconds", 2, 0
                         )
                         remaining = deadline - time.time()
                         if remaining > 0 and extra_wait > 0:

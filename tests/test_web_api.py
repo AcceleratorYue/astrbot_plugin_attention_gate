@@ -17,7 +17,6 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -167,7 +166,7 @@ def get_handler(context, suffix: str):
 class RegisterWebApisTest(unittest.TestCase):
     def test_registers_read_and_decision_routes_with_plugin_prefix(self):
         context, count = register(store=None)
-        self.assertEqual(count, 10)
+        self.assertEqual(count, 9)
         self.assertEqual(
             context.routes,
             [
@@ -177,8 +176,7 @@ class RegisterWebApisTest(unittest.TestCase):
                 route_path("webui/trace"),
                 route_path("webui/export"),
                 route_path("webui/decision"),
-                route_path("webui/decision-test"),
-                route_path("webui/overview"),
+                    route_path("webui/overview"),
                 route_path("webui/settings"),
                 route_path("webui/followup-history"),
             ],
@@ -694,7 +692,7 @@ class RealTraceStoreTest(unittest.IsolatedAsyncioTestCase):
         store.record_trace({"action": "reply", "extra": {"reason": "x"}})
         store.flush()
         context, count = register(store=store, mode_getter=lambda: "shadow")
-        self.assertEqual(count, 10)
+        self.assertEqual(count, 9)
 
         status = payload_of(await get_handler(context, "webui/status")())
         self.assertTrue(status["ok"])
@@ -753,94 +751,6 @@ class FakeRequestProxy:
         return self._body
 
 
-class DecisionApiTest(unittest.IsolatedAsyncioTestCase):
-    async def test_get_decision_state(self) -> None:
-        context, _ = register(
-            store=None,
-            decision_getter=lambda: {
-                "backend": "auto",
-                "provider_id": "",
-                "providers": [{"id": "dec_a"}],
-            },
-        )
-        handler = context.handlers()[route_path("webui/decision")]
-        with mock.patch.object(web_api, "_astrbot_request", FakeRequestProxy("GET")):
-            data = payload_of(await handler())
-        self.assertTrue(data["ok"])
-        self.assertEqual(data["backend"], "auto")
-        self.assertEqual(data["providers"], [{"id": "dec_a"}])
-
-    async def test_get_decision_state_without_getter(self) -> None:
-        context, _ = register(store=None)
-        handler = context.handlers()[route_path("webui/decision")]
-        with mock.patch.object(web_api, "_astrbot_request", FakeRequestProxy("GET")):
-            data = payload_of(await handler())
-        self.assertFalse(data["ok"])
-        self.assertIn("不可用", data["error"])
-
-    async def test_post_decision_saves_normalized_payload(self) -> None:
-        saved: list[dict] = []
-
-        async def setter(payload):
-            saved.append(payload)
-            return {"backend": payload["backend"]}
-
-        context, _ = register(
-            store=None,
-            decision_setter=setter,
-            decision_getter=lambda: {"backend": "astrbot"},
-        )
-        handler = context.handlers()[route_path("webui/decision")]
-        proxy = FakeRequestProxy(
-            "POST", {"backend": " ASTRBOT ", "provider_id": " dec_a "}
-        )
-        with mock.patch.object(web_api, "_astrbot_request", proxy):
-            data = payload_of(await handler())
-        self.assertTrue(data["ok"])
-        self.assertEqual(saved, [{"backend": "astrbot", "provider_id": "dec_a"}])
-
-    async def test_post_decision_reports_setter_error(self) -> None:
-        async def setter(payload):
-            raise ValueError("provider 不存在")
-
-        context, _ = register(store=None, decision_setter=setter)
-        handler = context.handlers()[route_path("webui/decision")]
-        proxy = FakeRequestProxy("POST", {"backend": "auto", "provider_id": "x"})
-        with mock.patch.object(web_api, "_astrbot_request", proxy):
-            data = payload_of(await handler())
-        self.assertFalse(data["ok"])
-        self.assertIn("provider 不存在", data["error"])
-
-    async def test_decision_test_endpoint(self) -> None:
-        async def tester():
-            return {"backend": "astrbot", "latency_ms": 12}
-
-        context, _ = register(store=None, decision_tester=tester)
-        handler = context.handlers()[route_path("webui/decision-test")]
-        data = payload_of(await handler())
-        self.assertTrue(data["ok"])
-        self.assertEqual(data["latency_ms"], 12)
-
-    async def test_decision_test_endpoint_error(self) -> None:
-        async def tester():
-            raise RuntimeError("连接失败")
-
-        context, _ = register(store=None, decision_tester=tester)
-        handler = context.handlers()[route_path("webui/decision-test")]
-        data = payload_of(await handler())
-        self.assertFalse(data["ok"])
-        self.assertIn("连接失败", data["error"])
-
-    def test_normalize_backend_and_payload(self) -> None:
-        self.assertEqual(web_api.normalize_decision_backend(" ASTRBOT "), "astrbot")
-        self.assertEqual(web_api.normalize_decision_backend("bad"), "auto")
-        self.assertEqual(
-            web_api.build_decision_payload(lambda: {"backend": "legacy"}),
-            {"ok": True, "backend": "legacy"},
-        )
-        self.assertFalse(web_api.build_decision_payload(None)["ok"])
-
-
 class LoggerPolicyTests(unittest.TestCase):
     def test_uses_astrbot_logger(self) -> None:
         from astrbot.api import logger as astrbot_logger
@@ -857,3 +767,25 @@ class LoggerPolicyTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UnifiedJudgeApiTest(unittest.TestCase):
+    def test_judge_provider_whitelist_and_validation(self) -> None:
+        import importlib
+        wa = importlib.import_module("observability.web_api")
+        ok = wa.normalize_module_settings({"judge_provider_id": "starryapi_kimi/kimi-k3.2-flash", "judge_timeout_seconds": 20}, ["starryapi_kimi/kimi-k3.2-flash"])
+        self.assertEqual(ok["judge_provider_id"], "starryapi_kimi/kimi-k3.2-flash")
+        with self.assertRaises(ValueError):
+            wa.normalize_module_settings({"judge_provider_id": "unknown/model"}, ["known/model"])
+        with self.assertRaises(ValueError):
+            wa.normalize_module_settings({"decision_backend": "legacy"}, [])
+
+    def test_decision_test_route_removed(self) -> None:
+        import importlib
+        wa = importlib.import_module("observability.web_api")
+        routes = []
+        class Ctx:
+            def register_web_api(self, r, h, m, d):
+                routes.append(r)
+        wa.register_web_apis(Ctx(), plugin_name="astrbot_plugin_attention_gate", version="0.15.0", store_getter=lambda: None)
+        self.assertFalse(any("decision-test" in r for r in routes))

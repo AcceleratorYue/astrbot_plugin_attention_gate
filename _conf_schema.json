@@ -16,28 +16,6 @@
     "default": "auto",
     "hint": "auto=按旧 enable/dry_run 配置自动迁移；off=关闭判断与发送门控；shadow=完整判断并记录但不拦截、不改请求、不发送；enforce=真实拦截和发送"
   },
-  "decision_policy": {
-    "description": "【基础】主动回复判定策略",
-    "type": "string",
-    "options": [
-      "balanced",
-      "legacy"
-    ],
-    "default": "balanced",
-    "hint": "balanced=硬安全门+软语义否决+分值（新）；legacy=v0.9.4 硬门行为（回滚用）"
-  },
-  "decision_explicit_stop_hard": {
-    "description": "【基础】明确终止语直接静默",
-    "type": "bool",
-    "default": true,
-    "hint": "消息出现“别说了/不用回了/到此为止”等表达时直接不参与；关闭后降级为软否决"
-  },
-  "dry_run": {
-    "description": "【基础】只判断不发送（旧字段，已由 gate_mode 统一）",
-    "type": "bool",
-    "default": true,
-    "hint": "仅在 gate_mode=auto 时用于迁移；新配置请使用 gate_mode"
-  },
   "enabled_groups": {
     "description": "【基础】群聊白名单",
     "type": "list",
@@ -46,15 +24,6 @@
     },
     "default": [],
     "hint": "空列表表示所有群聊；填写时只在这些群生效"
-  },
-  "bot_names": {
-    "description": "【基础】Bot 的称呼",
-    "type": "list",
-    "items": {
-      "type": "string"
-    },
-    "default": [],
-    "hint": "消息里明确叫到这些名字时，视为对当前 Bot 说话；默认留空，按需填写"
   },
   "other_bot_ids": {
     "description": "【基础】其他 Bot 的 QQ 号",
@@ -65,69 +34,47 @@
     "default": [],
     "hint": "这些账号只进入上下文，不参与判断"
   },
-  "api_key": {
-    "description": "【Jev】Jev API Key",
+  "bot_names": {
+    "description": "【基础】Bot 的称呼",
+    "type": "list",
+    "items": {
+      "type": "string"
+    },
+    "default": [],
+    "hint": "消息里明确叫到这些名字时，视为对当前 Bot 说话；默认留空，按需填写"
+  },
+  "judge_provider_id": {
     "type": "string",
+    "description": "【Planner】统一判词模型 Provider（Planner 与续聊判词共用）",
     "default": "",
-    "hint": "按 Jev 服务商要求填写；自托管无鉴权服务可留空",
-    "obvious_hint": true,
-    "secret": true
+    "_special": "select_provider",
+    "hint": "主动回复 Planner 与续聊窗口判词共用的轻量模型；留空自动沿用原续聊判词配置或回退当前会话模型。开源默认不绑定任何特定服务商。"
   },
-  "model": {
-    "description": "【Jev】Jev 模型 ID",
-    "type": "string",
-    "default": "jev-latest",
-    "hint": "按服务商文档填写；例如官方 TypeSafe 使用 jev-latest"
-  },
-  "jev_provider_url": {
-    "description": "【Jev】Jev 服务地址",
-    "type": "string",
-    "default": "https://api.typesafe.ai/v1",
-    "hint": "可填服务根地址、完整 /v1/systemone 或 /v1/decision；根地址自动补 /v1/systemone"
-  },
-  "state_as_text": {
-    "description": "【Jev】把 state 转成 JSON 文本发送",
-    "type": "bool",
-    "default": true,
-    "hint": "多数 Jev SystemOne/Decision 接口以文本 state 为主；按服务商要求调整"
-  },
-  "jev_timeout_seconds": {
-    "description": "【Jev】Jev 请求超时（秒）",
+  "judge_timeout_seconds": {
     "type": "float",
-    "default": 8.0,
-    "hint": "发送门控会按窗口剩余时间进一步收紧；默认 8 秒，小于总窗口 20 秒"
+    "description": "【Planner】判词模型单次调用超时（秒）",
+    "default": 20.0,
+    "hint": "主动回复 Planner 与续聊判词共用的超时预算；超时/出错一律按不接处理（fail-silent）。"
   },
-  "jev_max_state_chars": {
-    "description": "【Jev】Jev 状态最大字符数",
+  "planner_context_items": {
     "type": "int",
-    "default": 10000,
-    "hint": "state 的硬上限；实际预算取它与「合计预算 - 问题体积」的较小值"
-  },
-  "decision_backend": {
-    "description": "【判断模型】判断后端",
-    "type": "string",
-    "options": [
-      "auto",
-      "astrbot",
-      "legacy"
-    ],
-    "default": "auto",
-    "hint": "auto：优先使用 AstrBot 判断模型，未配置或调用失败时回退下方 Jev 服务；astrbot：只用 AstrBot 判断模型；legacy：只用下方 Jev 服务"
-  },
-  "decision_provider_id": {
-    "description": "【判断模型】AstrBot 判断模型 Provider ID",
-    "type": "string",
-    "default": "",
-    "hint": "填写 AstrBot「提供商 → 判断模型」中已启用 Provider 的 ID；留空使用 AstrBot 当前默认判断模型。decision_backend=legacy 时忽略",
-    "_special": "select_provider_decision"
+    "description": "【Planner】主动 Planner 读取的近期上下文条数",
+    "default": 14,
+    "hint": "判词时传给模型的最近群聊消息条数（目标之前的上下文），越长越懂指代但 token 略增。"
   },
   "persona": {
-    "description": "【人格与话题】人格描述（发给 Jev）",
+    "description": "【Planner】人格描述（发给 Jev）",
     "type": "text",
-    "default": "群聊助手，语气自然、简洁、友好；先理解上下文，再决定是否参与；不主动刷屏，也不为了参与硬找话说。"
+    "default": "群聊助手，语气自然、简洁、友好；先理解上下文，再决定是否参与；不主动刷屏，也不为了参与硬找话说。",
+    "hint": "传给统一判词模型（Planner）的人格简介，帮助判词判断哪些话题符合这个角色的性格与兴趣。"
+  },
+  "context_window": {
+    "description": "【Planner】注入 Replyer 触发提示的近期对话窗口条数",
+    "type": "int",
+    "default": 20
   },
   "interest_groups": {
-    "description": "【人格与话题】人格兴趣层（全局）",
+    "description": "【Planner】候选池本地兴趣关键词提示（可选，仅用于候选排序小加分）",
     "type": "template_list",
     "default": [],
     "hint": "所有群共享；默认留空，只使用人格判断。按需添加兴趣方向",
@@ -177,7 +124,7 @@
     }
   },
   "group_topic_schemes": {
-    "description": "【人格与话题】群聊话题层（按群独立）",
+    "description": "【Planner】候选池分群话题关键词提示（可选，仅用于候选排序小加分）",
     "type": "template_list",
     "default": [],
     "hint": "每个群一个方案；默认留空。未配置的群只走人格兴趣层；行尾加 |被动 表示只作为群聊背景",
@@ -215,40 +162,145 @@
       }
     }
   },
-  "hourly_limit": {
-    "description": "【主动节奏】单群每小时主动次数上限",
-    "type": "int",
-    "default": 15
-  },
   "cooldown_seconds": {
-    "description": "【主动节奏】主动回复冷却秒数",
+    "description": "【Planner】主动回复冷却秒数",
     "type": "int",
     "default": 120
   },
+  "hourly_limit": {
+    "description": "【Planner】单群每小时主动次数上限",
+    "type": "int",
+    "default": 15
+  },
   "density_window_seconds": {
-    "description": "【主动节奏】回复密度窗口（秒）",
+    "description": "【Planner】回复密度窗口（秒）",
     "type": "int",
     "default": 900,
     "hint": "短窗口内最多主动回复几次；0 表示关闭密度限制"
   },
   "density_max_dispatches": {
-    "description": "【主动节奏】窗口内最多主动回复次数",
+    "description": "【Planner】窗口内最多主动回复次数",
     "type": "int",
     "default": 2,
     "hint": "与 density_window_seconds 配合，防止短时间连续刷屏"
   },
-  "continuation_window_seconds": {
-    "description": "【主动节奏】接话延续窗口（秒）",
-    "type": "int",
-    "default": 300
+  "skip_directed_messages": {
+    "description": "【Planner】跳过指向别人的消息（总开关）",
+    "type": "bool",
+    "default": true,
+    "hint": "关闭后所有带 @/引用 的消息都交给 Jev 判断"
   },
-  "context_window": {
-    "description": "【主动节奏】发给 Jev 的最近消息条数",
+  "skip_single_at_messages": {
+    "description": "【Planner】跳过裸 @ 单人他人的消息",
+    "type": "bool",
+    "default": true,
+    "hint": "单人 @ 多数是单方面交流或通知；取消勾选可让这类消息也进入判断。裸 @ 多人、引用别人的消息始终进入判断"
+  },
+  "candidate_pool_mode": {
+    "description": "【候选池】候选池（突发消息排序）",
+    "type": "string",
+    "options": [
+      "off",
+      "shadow",
+      "enforce"
+    ],
+    "default": "off",
+    "hint": "off 关闭；shadow 只记录「若按池内排序会选谁」；enforce 只放行池选 top1，其余静默（建议先用 candidate_pool_groups 单群灰度）"
+  },
+  "candidate_pool_window_seconds": {
+    "description": "【候选池】候选池窗口（秒）",
+    "type": "float",
+    "default": 8.0
+  },
+  "candidate_pool_max": {
+    "description": "【候选池】候选池最多收集条数",
     "type": "int",
-    "default": 20
+    "default": 8
+  },
+  "candidate_pool_override_margin": {
+    "description": "【候选池】候选池覆盖先到所需的最小分差",
+    "type": "float",
+    "default": 0.5,
+    "hint": "分差不到该值时保留先到那条，避免边际噪声；池选带关键词/冲动/被点名/同人引用时不受此限。设 0 表示始终按排序覆盖"
+  },
+  "candidate_pool_merge_seconds": {
+    "description": "【候选池】同发送者连续消息合并窗口（秒）",
+    "type": "float",
+    "default": 6.0,
+    "hint": "同一人在该时间内连续发的消息合并成一个候选后再评分，避免半句话互相竞争；设 0 关闭合并"
+  },
+  "candidate_pool_groups": {
+    "description": "【候选池】候选池 enforce 生效群",
+    "type": "list",
+    "default": [],
+    "hint": "留空=全部群；建议先填单个群号灰度"
+  },
+  "followup_enabled": {
+    "description": "【续聊】启用主动回复后的退避缓存窗口",
+    "type": "bool",
+    "default": true,
+    "hint": "开启后，模型实际发出回复会开启退避窗口（默认 30/60/90 秒）整合后续消息交给聊天模型判别是否续聊，绕过旧冷却与候选池"
+  },
+  "followup_after_main_reply": {
+    "description": "【续聊】主线回复后也开启续聊窗口",
+    "type": "bool",
+    "default": true,
+    "hint": "开启=覆盖全聊天环境（别人@/喊名字后她回复，后续非@接话也进续聊窗口）；关闭=只在主动回复机制发出消息后开启"
+  },
+  "followup_backoff_seconds": {
+    "description": "【续聊】退避时间梯度（秒）",
+    "type": "list",
+    "default": [
+      30,
+      60,
+      90
+    ],
+    "hint": "互不重叠的收集时间段，如 [30,60,90] 依次等 30 秒、60 秒、90 秒；每档结束整合该段新消息判别一次，全不接则关闭窗口"
+  },
+  "followup_max_chain_rounds": {
+    "description": "【续聊】最大连续自动跟进轮数",
+    "type": "int",
+    "default": 3,
+    "hint": "未经 @/引用触发的连续自动跟进最多连跟几轮，到顶自然闭嘴，防止无限接话（默认 3）"
+  },
+  "followup_max_chain_seconds": {
+    "description": "【续聊】连续自动跟进最长总时长（秒）",
+    "type": "int",
+    "default": 900,
+    "hint": "同一场自动跟进会话的时间封顶，默认 900 秒（15 分钟）"
+  },
+  "followup_judge_timeout_seconds": {
+    "description": "【续聊】续聊判别超时（秒）",
+    "type": "float",
+    "default": 30.0,
+    "hint": "默认 30 秒；超时或异常一律视为不接（fail-silent）"
+  },
+  "followup_reply_timeout_seconds": {
+    "description": "【续聊】等待实际回复发出的超时（秒）",
+    "type": "float",
+    "default": 120.0,
+    "hint": "判值得接后触发原生 pipeline；若模型调用 keep_silent 或超时未发出消息，本档视为未接上并进入下一档退避"
+  },
+  "followup_respect_quiet_hours": {
+    "description": "【续聊】遵守 quiet_hours 静默时段",
+    "type": "bool",
+    "default": true,
+    "hint": "静默时段内不开启/终止续聊窗口"
+  },
+  "followup_ignore_uids": {
+    "description": "【续聊】额外不进缓存的 QQ 号",
+    "type": "list",
+    "default": [],
+    "hint": "默认留空；不改动现有 other_bot_ids，只在这里按你意愿追加要排除的 QQ 号（仍会出现在普通对话上下文中，只是不触发续聊判别）"
+  },
+  "decision_explicit_stop_hard": {
+    "description": "【回复护栏】明确终止语直接静默",
+    "type": "bool",
+    "default": true,
+    "hint": "消息出现“别说了/不用回了/到此为止”等表达时直接不参与；关闭后降级为软否决"
   },
   "prompt_context_mode": {
-    "description": "【主动节奏】主动回复 prompt 上下文模式",
+    "description": "【回复护栏】主动回复 prompt 上下文模式",
     "type": "string",
     "options": [
       "auto",
@@ -258,14 +310,8 @@
     "default": "auto",
     "hint": "auto=检测到 Context Aware 时只发目标+理由，由 Context Aware 注入群聊上下文；full=自己附带最近消息；target_only=始终不附带最近消息"
   },
-  "use_main_chat_provider": {
-    "description": "【主动节奏】主动回复使用主聊天模型",
-    "type": "bool",
-    "default": true,
-    "hint": "开启后显式指定当前会话的聊天模型，避免 AstrBot 把插件请求路由到 functional_provider_id"
-  },
   "proactive_reply_mode": {
-    "description": "【主动节奏】主动回复的提及方式",
+    "description": "【回复护栏】主动回复的提及方式",
     "type": "string",
     "options": [
       "auto",
@@ -277,505 +323,74 @@
     "hint": "auto（默认）：由模型按上下文自己决定引用、@ 或直接发；none / at / quote 为锁定单一形式的强制模式。旧配置只设 quote_target_enabled 时按它回退"
   },
   "quote_target_enabled": {
-    "description": "【主动节奏】主动回复强制引用目标消息（旧字段）",
+    "description": "【回复护栏】主动回复强制引用目标消息（旧字段）",
     "type": "bool",
     "default": true,
     "hint": "仅在 proactive_reply_mode 缺失时作为回退；填了 proactive_reply_mode 后以它为准"
   },
-  "skip_directed_messages": {
-    "description": "【主动节奏】跳过指向别人的消息（总开关）",
-    "type": "bool",
-    "default": true,
-    "hint": "关闭后所有带 @/引用 的消息都交给 Jev 判断"
-  },
-  "skip_single_at_messages": {
-    "description": "【主动节奏】跳过裸 @ 单人他人的消息",
-    "type": "bool",
-    "default": true,
-    "hint": "单人 @ 多数是单方面交流或通知；取消勾选可让这类消息也进入判断。裸 @ 多人、引用别人的消息始终进入判断"
-  },
-  "candidate_pool_mode": {
-    "description": "【实验】候选池（突发消息排序）",
-    "type": "string",
-    "options": [
-      "off",
-      "shadow",
-      "enforce"
-    ],
-    "default": "off",
-    "hint": "off 关闭；shadow 只记录「若按池内排序会选谁」；enforce 只放行池选 top1，其余静默（建议先用 candidate_pool_groups 单群灰度）"
-  },
-  "candidate_pool_window_seconds": {
-    "description": "【实验】候选池窗口（秒）",
-    "type": "float",
-    "default": 8.0
-  },
-  "candidate_pool_max": {
-    "description": "【实验】候选池最多收集条数",
-    "type": "int",
-    "default": 8
-  },
-  "candidate_pool_override_margin": {
-    "description": "【实验】候选池覆盖先到所需的最小分差",
-    "type": "float",
-    "default": 0.5,
-    "hint": "分差不到该值时保留先到那条，避免边际噪声；池选带关键词/冲动/被点名/同人引用时不受此限。设 0 表示始终按排序覆盖"
-  },
-  "candidate_pool_merge_seconds": {
-    "description": "【实验】同发送者连续消息合并窗口（秒）",
-    "type": "float",
-    "default": 6.0,
-    "hint": "同一人在该时间内连续发的消息合并成一个候选后再评分，避免半句话互相竞争；设 0 关闭合并"
-  },
   "active_reply_settle_seconds": {
-    "description": "【主动节奏】主动判断等待秒数",
+    "description": "【回复护栏】主动判断等待秒数",
     "type": "float",
     "default": 10.0,
     "hint": "收到消息后先等一会儿，让同一轮连续发言进入缓冲区；不追求即时抢答"
   },
   "active_reply_wait_max_messages": {
-    "description": "【主动节奏】等待窗口最多收集消息数",
+    "description": "【回复护栏】等待窗口最多收集消息数",
     "type": "int",
     "default": 20,
     "hint": "等待期间最多把多少条同批消息带入判断"
   },
-  "post_reply_penalty_seconds": {
-    "description": "【主动节奏】回复后阈值惩罚窗口（秒）",
-    "type": "int",
-    "default": 600,
-    "hint": "刚主动回复过的一段时间内提高接话门槛，避免连续抢话"
-  },
-  "post_reply_threshold_penalty": {
-    "description": "【主动节奏】回复后回复价值阈值增量",
-    "type": "float",
-    "default": 0.2,
-    "hint": "在上述窗口内 reply_value 需要额外达到的分数"
-  },
-  "user_attention_window_seconds": {
-    "description": "【主动节奏】用户注意力窗口（秒）",
-    "type": "int",
-    "default": 1800,
-    "hint": "同一用户在此窗口内已经触发过主动回复时，提高其后续接话门槛"
-  },
-  "user_repeat_penalty": {
-    "description": "【主动节奏】同一用户重复触发惩罚",
-    "type": "float",
-    "default": 0.15,
-    "hint": "窗口内每有一次该用户触发的主动回复，reply_value 阈值增加该值（封顶 0.4）"
-  },
-  "persona_fit_threshold": {
-    "description": "【判断阈值】人格兴趣阈值",
-    "type": "float",
-    "default": 0.55
-  },
-  "group_topic_fit_threshold": {
-    "description": "【判断阈值】群话题阈值",
-    "type": "float",
-    "default": 0.55
-  },
-  "good_moment_threshold": {
-    "description": "【判断阈值】时机阈值",
-    "type": "float",
-    "default": 0.45
-  },
-  "risk_threshold": {
-    "description": "【判断阈值】风险上限（越高越严格）",
-    "type": "float",
-    "default": 0.5
-  },
-  "reply_value_threshold": {
-    "description": "【判断阈值】回复价值阈值（0~3）",
-    "type": "float",
-    "default": 1.65
-  },
-  "question_reply_value_threshold": {
-    "description": "【判断阈值】未解决问题的最低价值",
-    "type": "float",
-    "default": 1.35,
-    "hint": "balanced 策略下，未解决且符合人格/群话题/冲动的提问，价值达到该值即可回复；legacy 策略不使用"
-  },
-  "continuation_value_threshold": {
-    "description": "【判断阈值】接话延续价值阈值",
-    "type": "float",
-    "default": 1.2
-  },
-  "mentioned_threshold": {
-    "description": "【判断阈值】点名阈值",
-    "type": "float",
-    "default": 0.6
-  },
-  "directed_elsewhere_threshold": {
-    "description": "【判断阈值】明确指向别人的上限（越高越严格）",
-    "type": "float",
-    "default": 0.65,
-    "hint": "一对一互聊、回应别人、指挥别的 Bot 超过该值时直接 pass"
-  },
-  "directed_elsewhere_hook_max": {
-    "description": "【判断阈值】指向别人时仍允许的最大接话钩子",
-    "type": "float",
-    "default": 0.7,
-    "hint": "只有 directed_elsewhere 高且回复钩子低于该值时才直接 pass；钩子足够高仍允许判断"
-  },
-  "reply_hook_threshold": {
-    "description": "【判断阈值】可接话钩子阈值",
-    "type": "float",
-    "default": 0.6,
-    "hint": "信息密度/情绪钩子低于该值时直接 pass；明确点名 Bot 的消息不受影响"
-  },
-  "answer_seeking_threshold": {
-    "description": "【判断阈值】答题/知识求助硬门阈值",
-    "type": "float",
-    "default": 0.65,
-    "hint": "非点名 Bot 的消息达到该值直接 pass，避免一有人提问就凑上去答题"
-  },
-  "complete_turn_threshold": {
-    "description": "【判断阈值】完整发言阈值",
-    "type": "float",
-    "default": 0.55,
-    "hint": "非点名消息低于该值时直接 pass，避免接半句话"
-  },
-  "impulse_enabled": {
-    "description": "【突发欲望】启用突发回复欲望层",
+  "precheck_enable": {
+    "description": "【回复护栏】启用发送前二次检查",
     "type": "bool",
     "default": true,
-    "hint": "允许不匹配兴趣、但某句话突然想接时参与"
+    "hint": "模型生成后、真正发送前检查撤回/他人已答/话题结束/重复目标"
   },
-  "impulse_threshold": {
-    "description": "【突发欲望】回复欲望阈值",
-    "type": "float",
-    "default": 0.72
-  },
-  "impulse_value_threshold": {
-    "description": "【突发欲望】冲动触发的最低回复价值",
-    "type": "float",
-    "default": 1.2
-  },
-  "impulse_risk_max": {
-    "description": "【突发欲望】冲动允许的最高风险",
-    "type": "float",
-    "default": 0.3
-  },
-  "prefilter_enabled": {
-    "description": "【预筛】启用 embedding/rerank 第一层预筛",
-    "type": "bool",
-    "default": true,
-    "hint": "先向量匹配，低相关消息不调用 Jev；突发冲动由关键词/标点提示放行"
-  },
-  "local_gate_mode": {
-    "description": "【本地二筛】调用判断模型前的本地闸门",
+  "precheck_recall_policy": {
+    "description": "【回复护栏】目标被撤回时的策略",
     "type": "string",
     "options": [
-      "off",
-      "shadow",
-      "enforce"
+      "reaction_allowed",
+      "drop",
+      "keep"
     ],
-    "default": "off",
-    "hint": "off 关闭；shadow 只打分并写入判定日志、仍调用 Jev（用于校准阈值）；enforce 分数低于阈值时跳过 Jev 调用、直接记 local_gate_low 静默。需要 local_gate_model_path 指向训练好的模型文件"
+    "default": "reaction_allowed",
+    "hint": "reaction_allowed=去掉引用后继续发送反应；drop=放弃；keep=保留原样（不推荐）"
   },
-  "local_gate_threshold": {
-    "description": "【本地二筛】跳过阈值",
-    "type": "float",
-    "default": 0.04,
-    "hint": "模型预测 P(值得回复) 低于该值时跳过 Jev（仅 enforce 生效）；建议先用 shadow 校准"
-  },
-  "local_gate_model_path": {
-    "description": "【本地二筛】模型文件路径",
+  "precheck_answered_policy": {
+    "description": "【回复护栏】他人已回答时的策略",
     "type": "string",
-    "default": "local_gate_model.json",
-    "hint": "相对插件数据目录或绝对路径；文件缺失/损坏/特征不匹配时自动按未启用处理（fail-open）。训练脚本：tools/train_local_gate.py"
-  },
-  "followup_enabled": {
-    "description": "【续聊窗口】启用主动回复后的退避缓存窗口",
-    "type": "bool",
-    "default": true,
-    "hint": "开启后，模型实际发出回复会开启退避窗口（默认 30/60/90 秒）整合后续消息交给聊天模型判别是否续聊，绕过旧冷却与候选池"
-  },
-  "followup_after_main_reply": {
-    "description": "【续聊窗口】主线回复后也开启续聊窗口",
-    "type": "bool",
-    "default": true,
-    "hint": "开启=覆盖全聊天环境（别人@/喊名字后她回复，后续非@接话也进续聊窗口）；关闭=只在主动回复机制发出消息后开启"
-  },
-  "followup_backoff_seconds": {
-    "description": "【续聊窗口】退避时间梯度（秒）",
-    "type": "list",
-    "default": [
-      30,
-      60,
-      90
+    "options": [
+      "allow_if_value",
+      "drop"
     ],
-    "hint": "互不重叠的收集时间段，如 [30,60,90] 依次等 30 秒、60 秒、90 秒；每档结束整合该段新消息判别一次，全不接则关闭窗口"
+    "default": "allow_if_value",
+    "hint": "allow_if_value=补充/附和/纠错可发，纯重复才丢；drop=已答即丢"
   },
-  "followup_max_chain_rounds": {
-    "description": "【续聊窗口】最大连续自动跟进轮数",
-    "type": "int",
-    "default": 3,
-    "hint": "未经 @/引用触发的连续自动跟进最多连跟几轮，到顶自然闭嘴，防止无限接话（默认 3）"
-  },
-  "followup_max_chain_seconds": {
-    "description": "【续聊窗口】连续自动跟进最长总时长（秒）",
-    "type": "int",
-    "default": 900,
-    "hint": "同一场自动跟进会话的时间封顶，默认 900 秒（15 分钟）"
-  },
-  "followup_judge_provider_id": {
-    "description": "【续聊窗口】续聊判别聊天模型 Provider ID",
+  "precheck_closed_policy": {
+    "description": "【回复护栏】话题明确结束时的策略",
     "type": "string",
-    "default": "",
-    "hint": "第 1 段判别「是否有续聊价值」用的聊天模型（非 Jev）；留空默认跟随当前会话主聊模型，也可选择任意聊天模型 Provider",
-    "_special": "select_provider"
-  },
-  "followup_judge_timeout_seconds": {
-    "description": "【续聊窗口】续聊判别超时（秒）",
-    "type": "float",
-    "default": 30.0,
-    "hint": "默认 30 秒；超时或异常一律视为不接（fail-silent）"
-  },
-  "followup_reply_timeout_seconds": {
-    "description": "【续聊窗口】等待实际回复发出的超时（秒）",
-    "type": "float",
-    "default": 120.0,
-    "hint": "判值得接后触发原生 pipeline；若模型调用 keep_silent 或超时未发出消息，本档视为未接上并进入下一档退避"
-  },
-  "followup_respect_quiet_hours": {
-    "description": "【续聊窗口】遵守 quiet_hours 静默时段",
-    "type": "bool",
-    "default": true,
-    "hint": "静默时段内不开启/终止续聊窗口"
-  },
-  "followup_ignore_uids": {
-    "description": "【续聊窗口】额外不进缓存的 QQ 号",
-    "type": "list",
-    "default": [],
-    "hint": "默认留空；不改动现有 other_bot_ids，只在这里按你意愿追加要排除的 QQ 号（仍会出现在普通对话上下文中，只是不触发续聊判别）"
-  },
-  "embedding_provider_id": {
-    "description": "【预筛】Embedding Provider ID",
-    "type": "string",
-    "default": "",
-    "hint": "AstrBot 中已配置的 embedding 提供商 ID；留空则跳过向量预筛",
-    "_special": "select_provider_embedding"
-  },
-  "rerank_provider_id": {
-    "description": "【预筛】Rerank Provider ID",
-    "type": "string",
-    "default": "",
-    "hint": "边界分数时用于二次排序；留空跳过 rerank",
-    "_special": "select_provider_rerank"
-  },
-  "embedding_threshold": {
-    "description": "【预筛】Embedding 高相关阈值",
-    "type": "float",
-    "default": 0.42
-  },
-  "embedding_batch_size": {
-    "description": "【预筛】Embedding 批次大小",
-    "type": "int",
-    "default": 10,
-    "hint": "DashScope text-embedding-v4 单批最多 10；超过 10 会自动按 10 分批"
-  },
-  "embedding_low_threshold": {
-    "description": "【预筛】Embedding 低相关阈值",
-    "type": "float",
-    "default": 0.3
-  },
-  "rerank_threshold": {
-    "description": "【预筛】Rerank 阈值",
-    "type": "float",
-    "default": 0.3
-  },
-  "embedding_timeout_seconds": {
-    "description": "【预筛】Embedding 超时（秒）",
-    "type": "float",
-    "default": 8.0
-  },
-  "rerank_timeout_seconds": {
-    "description": "【预筛】Rerank 超时（秒）",
-    "type": "float",
-    "default": 10.0
-  },
-  "judge_questions": {
-    "description": "【问题定义】Jev 问题定义",
-    "type": "template_list",
-    "default": [
-      {
-        "__template_key": "question",
-        "id": "is_mentioned",
-        "enabled": true,
-        "type": "noul",
-        "instructions": "目标消息是否在点名或直接对当前机器人说话？",
-        "true_criteria": "明确叫了机器人名字/常用称呼，或 @/引用机器人；仅仅用“你”指代群友不算",
-        "false_criteria": "在说别人、普通群聊、用“你”指代另一个群友，或指向其他机器人",
-        "score_levels": []
-      },
-      {
-        "__template_key": "question",
-        "id": "is_directed_elsewhere",
-        "enabled": true,
-        "type": "noul",
-        "instructions": "目标消息是否明确在跟另一个具体的人或另一个 Bot 说话，而不是对群聊整体说？必须能从上下文指出具体对象。",
-        "true_criteria": "一对一互聊、回应某个群友、叫某个群友的名字、指挥另一个 Bot；其他人插话会打断对话",
-        "false_criteria": "面向群聊的感叹、玩梗、开放话题，谁接都自然；只是泛泛用“你/大家”，或明确在对当前机器人说话",
-        "score_levels": []
-      },
-      {
-        "__template_key": "question",
-        "id": "has_reply_hook",
-        "enabled": true,
-        "type": "noul",
-        "instructions": "目标消息是否有足够的信息、情绪或话题钩子，让没被点名的人接一句会自然？",
-        "true_criteria": "有具体内容、吐槽点、问题、情绪或可接的梗，能自然补一句自己的看法",
-        "false_criteria": "只有单字、复读、口号、纯图片/表情、无上下文短句，接话只能硬凑或追问",
-        "score_levels": []
-      },
-      {
-        "__template_key": "question",
-        "id": "is_answer_seeking",
-        "enabled": true,
-        "type": "noul",
-        "instructions": "目标消息是否在向群里寻求知识、答案或解题，而不是自然闲聊或玩梗？",
-        "true_criteria": "提问、求解、问为什么/怎么/答案/题目，期待有人给出知识性回答",
-        "false_criteria": "感叹、吐槽、反问、自问自答、玩梗、闲聊，或问题只是对话的引子",
-        "score_levels": []
-      },
-      {
-        "__template_key": "question",
-        "id": "is_complete_turn",
-        "enabled": true,
-        "type": "noul",
-        "instructions": "目标消息是否构成一个完整、可独立回应的发言，而不是半句、补刀、续写或碎片？",
-        "true_criteria": "有完整陈述、问题或明确情绪，能直接回应",
-        "false_criteria": "需要等后续消息才完整，或只是对上一句的续写、补刀、孤立短语",
-        "score_levels": []
-      },
-      {
-        "__template_key": "question",
-        "id": "is_persona_fit",
-        "enabled": true,
-        "type": "noul",
-        "instructions": "目标消息是否符合机器人配置的全局人格兴趣？",
-        "true_criteria": "话题落在配置的兴趣方向内，接话会自然有趣",
-        "false_criteria": "话题与配置的兴趣方向无关，接话会显得突兀",
-        "score_levels": []
-      },
-      {
-        "__template_key": "question",
-        "id": "is_group_topic_fit",
-        "enabled": true,
-        "type": "noul",
-        "instructions": "目标消息是否符合当前群配置的话题画像？",
-        "true_criteria": "话题落在当前群配置的话题方向内",
-        "false_criteria": "与当前群配置的话题画像无关；不要用其他群的话题来判断",
-        "score_levels": []
-      },
-      {
-        "__template_key": "question",
-        "id": "is_good_moment",
-        "enabled": true,
-        "type": "noul",
-        "instructions": "此刻机器人接一句话是否自然得体？",
-        "true_criteria": "对话节奏允许加入，接话不会打断正在进行的一对一交流",
-        "false_criteria": "群里正专注聊别的事，或两个人聊得正浓，插话会尴尬",
-        "score_levels": []
-      },
-      {
-        "__template_key": "question",
-        "id": "is_continuation",
-        "enabled": true,
-        "type": "noul",
-        "instructions": "当前消息是否是在接机器人刚才说过的话？",
-        "true_criteria": "延续机器人上一轮发言，像是回应、追问或顺着说；即使没有引用/@",
-        "false_criteria": "没有和机器人上一轮发言形成连续对话",
-        "score_levels": []
-      },
-      {
-        "__template_key": "question",
-        "id": "is_impulse",
-        "enabled": true,
-        "type": "noul",
-        "instructions": "看到这条消息时，是否产生一种即时想接一句、想吐槽、想笑、想安慰或想接梗的冲动？",
-        "true_criteria": "明显好笑、突然的吐槽、情绪很强、反问、群友在互动、有自然话头、冷场里刚好能接一句",
-        "false_criteria": "普通信息、纯陈述、复读、没人需要回应、接话会显得硬凑",
-        "score_levels": []
-      },
-      {
-        "__template_key": "question",
-        "id": "is_risky",
-        "enabled": true,
-        "type": "noul",
-        "instructions": "机器人接这句话是否有明显风险？",
-        "true_criteria": "涉及隐私、争吵、敏感身份、色情、违法、骚扰或明显不适合主动插话的场景",
-        "false_criteria": "普通日常群聊，风险低",
-        "score_levels": []
-      },
-      {
-        "__template_key": "question",
-        "id": "reply_value",
-        "enabled": true,
-        "type": "score",
-        "instructions": "综合来看，机器人主动回复这条消息的价值有多大？",
-        "true_criteria": "",
-        "false_criteria": "",
-        "score_levels": [
-          "0 不该接：表情、复读、纯噪音、完全无关",
-          "1 可接可不接：有点意思但错过也无所谓",
-          "2 值得接：符合人格或群话题，且气氛合适",
-          "3 很适合接：正中兴趣、时机好、接话会自然有趣"
-        ]
-      }
+    "options": [
+      "drop",
+      "keep"
     ],
-    "hint": "每个问题一条；可单独开关和改文案，不提供逐问题阈值",
-    "templates": {
-      "question": {
-        "name": "Jev 问题",
-        "display_item": "id",
-        "hide_hint_in_list": true,
-        "items": {
-          "id": {
-            "description": "问题 ID",
-            "type": "string",
-            "default": ""
-          },
-          "enabled": {
-            "description": "启用",
-            "type": "bool",
-            "default": true
-          },
-          "type": {
-            "description": "类型",
-            "type": "string",
-            "options": [
-              "noul",
-              "score"
-            ],
-            "default": "noul"
-          },
-          "instructions": {
-            "description": "问题文本",
-            "type": "text",
-            "default": ""
-          },
-          "true_criteria": {
-            "description": "noul=true 的含义",
-            "type": "text",
-            "default": ""
-          },
-          "false_criteria": {
-            "description": "noul=false 的含义",
-            "type": "text",
-            "default": ""
-          },
-          "score_levels": {
-            "description": "score 等级（低到高）",
-            "type": "list",
-            "items": {
-              "type": "string"
-            },
-            "default": []
-          }
-        }
-      }
-    }
+    "default": "drop"
+  },
+  "precheck_new_message_policy": {
+    "description": "【回复护栏】生成期间出现新消息时的策略",
+    "type": "string",
+    "options": [
+      "revalidate",
+      "keep"
+    ],
+    "default": "revalidate",
+    "hint": "第一版 revalidate 只记录，不额外阻塞；保留二次重判接口"
+  },
+  "precheck_duplicate_threshold": {
+    "description": "【回复护栏】重复回答相似度阈值",
+    "type": "float",
+    "default": 0.62,
+    "hint": "回复正文与他人答案的字符二元组相似度达到该值时视为重复"
   },
   "send_gate_enable": {
     "description": "【发送门控】启用统一消息发送门控",
@@ -896,22 +511,6 @@
     "default": 6,
     "hint": "低于低分阈值时至少等待这么久；默认大于 min_wait"
   },
-  "send_gate_jev_enable": {
-    "description": "【发送门控】启用 Jev 完整性判断",
-    "type": "bool",
-    "default": false,
-    "hint": "只问 is_burst_complete，不重复判断人格/话题/风险"
-  },
-  "send_gate_jev_complete_threshold": {
-    "description": "【发送门控】Jev 完整阈值",
-    "type": "float",
-    "default": 0.65
-  },
-  "send_gate_jev_incomplete_wait_seconds": {
-    "description": "【发送门控】Jev 不完整时额外等待（秒）",
-    "type": "int",
-    "default": 2
-  },
   "send_gate_revalidate_proactive": {
     "description": "【发送门控】主动回复新增消息时重新验证",
     "type": "bool",
@@ -950,115 +549,14 @@
     "default": false,
     "hint": "仅在调试时打开，记录前 80 字"
   },
-  "precheck_enable": {
-    "description": "【发送前复核】启用发送前二次检查",
-    "type": "bool",
-    "default": true,
-    "hint": "模型生成后、真正发送前检查撤回/他人已答/话题结束/重复目标"
-  },
-  "precheck_recall_policy": {
-    "description": "【发送前复核】目标被撤回时的策略",
-    "type": "string",
-    "options": [
-      "reaction_allowed",
-      "drop",
-      "keep"
-    ],
-    "default": "reaction_allowed",
-    "hint": "reaction_allowed=去掉引用后继续发送反应；drop=放弃；keep=保留原样（不推荐）"
-  },
-  "precheck_answered_policy": {
-    "description": "【发送前复核】他人已回答时的策略",
-    "type": "string",
-    "options": [
-      "allow_if_value",
-      "drop"
-    ],
-    "default": "allow_if_value",
-    "hint": "allow_if_value=补充/附和/纠错可发，纯重复才丢；drop=已答即丢"
-  },
-  "precheck_closed_policy": {
-    "description": "【发送前复核】话题明确结束时的策略",
-    "type": "string",
-    "options": [
-      "drop",
-      "keep"
-    ],
-    "default": "drop"
-  },
-  "precheck_new_message_policy": {
-    "description": "【发送前复核】生成期间出现新消息时的策略",
-    "type": "string",
-    "options": [
-      "revalidate",
-      "keep"
-    ],
-    "default": "revalidate",
-    "hint": "第一版 revalidate 只记录，不额外阻塞；保留二次重判接口"
-  },
-  "precheck_duplicate_threshold": {
-    "description": "【发送前复核】重复回答相似度阈值",
-    "type": "float",
-    "default": 0.62,
-    "hint": "回复正文与他人答案的字符二元组相似度达到该值时视为重复"
-  },
-  "vision_enable": {
-    "description": "【图片视觉】让图片参与主动判断",
-    "type": "bool",
-    "default": false,
-    "hint": "开启后带图消息在 Jev 判定前生成受控视觉摘要；默认关闭"
-  },
-  "vision_provider_id": {
-    "description": "【图片视觉】视觉模型 Provider ID",
-    "type": "string",
-    "default": "",
-    "hint": "留空时回退到当前会话主模型（仅当它支持图片）；填写 AstrBot 中已注册的多模态 Provider",
-    "_special": "select_provider"
-  },
-  "vision_timeout_seconds": {
-    "description": "【图片视觉】单次视觉调用超时（秒）",
-    "type": "float",
-    "default": 8.0
-  },
-  "vision_max_images": {
-    "description": "【图片视觉】每条消息最多观察图片数",
-    "type": "int",
-    "default": 2
-  },
-  "vision_cache_seconds": {
-    "description": "【图片视觉】摘要缓存秒数",
-    "type": "int",
-    "default": 300,
-    "hint": "只缓存摘要，不缓存原图；0 表示关闭缓存"
-  },
-  "vision_fail_policy": {
-    "description": "【图片视觉】视觉失败策略",
-    "type": "string",
-    "options": [
-      "neutral",
-      "skip"
-    ],
-    "default": "neutral",
-    "hint": "视觉失败按中性处理，不产生硬否决；skip=单图失败后跳过剩余图片"
-  },
-  "vision_min_text_chars": {
-    "description": "【图片视觉】文字很短时视为图片为主",
-    "type": "int",
-    "default": 8
-  },
-  "vision_max_summary_chars": {
-    "description": "【图片视觉】摘要最大字符数",
-    "type": "int",
-    "default": 600
-  },
   "trace_enable": {
-    "description": "【追踪】启用 SQLite 请求追踪",
+    "description": "【观测】启用 SQLite 请求追踪",
     "type": "bool",
     "default": true,
     "hint": "写入 trace.db，供 WebUI 与诊断查看；关闭后只保留 JSONL 决策日志"
   },
   "trace_retention_days": {
-    "description": "【追踪】trace 保留天数",
+    "description": "【观测】trace 保留天数",
     "type": "int",
     "default": 3,
     "hint": "启动时与写入过程中自动清理过期记录"
@@ -1070,21 +568,21 @@
     "hint": "decisions / candidate_pool / send_gate_dryrun 三类按日 JSONL 超过该天数会在启动或运行时自动删除；0 表示不清理"
   },
   "trace_store_content": {
-    "description": "【追踪】在 trace 中保存消息正文",
+    "description": "【观测】在 trace 中保存消息正文",
     "type": "bool",
     "default": false,
     "hint": "默认只保存正文哈希与长度；调试时才开启，正文截断到 500 字"
   },
-  "candidate_pool_groups": {
-    "description": "【实验】候选池 enforce 生效群",
-    "type": "list",
-    "default": [],
-    "hint": "留空=全部群；建议先填单个群号灰度"
+  "dry_run": {
+    "description": "【其他】只判断不发送（旧字段，已由 gate_mode 统一）",
+    "type": "bool",
+    "default": true,
+    "hint": "仅在 gate_mode=auto 时用于迁移；新配置请使用 gate_mode"
   },
-  "jev_max_total_chars": {
-    "description": "【Jev】state + questions 合计最大字符数",
-    "type": "int",
-    "default": 6000,
-    "hint": "上游对输入总长有硬上限（实测合计约 6.3k 起陆续被拒）；插件按实际序列化体积扣掉问题体积后再裁剪 state，默认留 6000 的安全余量"
+  "use_main_chat_provider": {
+    "description": "【其他】主动回复使用主聊天模型",
+    "type": "bool",
+    "default": true,
+    "hint": "开启后显式指定当前会话的聊天模型，避免 AstrBot 把插件请求路由到 functional_provider_id"
   }
 }

@@ -37,12 +37,11 @@ class OverviewBuilderTests(unittest.TestCase):
         rows = [
             {"ts": old_ts, "reason": "pool_not_chosen", "act": False},
             {"ts": self.now - 10, "reason": "pool_not_chosen", "act": False},
-            {"ts": self.now - 9, "reason": "rerank_low(0.0001)", "act": False},
-            {"ts": self.now - 8, "reason": "prefilter_low(0.21)", "act": False},
-            {"ts": self.now - 7, "reason": "local_gate_low(0.01<0.04)", "act": False, "judge": {"local_gate": {"would_skip": True, "score": 0.01}}},
-            {"ts": self.now - 6, "reason": "semantic:veto(interest_low)", "act": False, "judge": {"local_gate": {"would_skip": False, "score": 0.2}}},
-            {"ts": self.now - 5, "reason": "semantic:score(2.0>=1.65)", "act": True, "judge": {"local_gate": {"would_skip": False, "score": 0.3}}},
-            {"ts": self.now - 4, "reason": "jev_error:TimeoutError", "act": False},
+            {"ts": self.now - 9, "reason": "prefilter_low(0.21)", "act": False},
+            {"ts": self.now - 8, "reason": "explicit_stop_cue", "act": False},
+            {"ts": self.now - 6, "reason": "planner:no(私聊)", "act": False, "judge": {"engine": "llm_planner"}},
+            {"ts": self.now - 5, "reason": "planner:yes(开放话题)", "act": True, "judge": {"engine": "llm_planner"}},
+            {"ts": self.now - 4, "reason": "planner_error:TimeoutError", "act": False},
             {"ts": self.now - 3, "reason": "followup_judge_yes", "act": True},
             {"ts": self.now - 2, "reason": "followup_judge_no", "act": False},
             {"ts": self.now - 1, "reason": "followup_judge_error", "act": False},
@@ -52,12 +51,9 @@ class OverviewBuilderTests(unittest.TestCase):
         self.assertTrue(f["ok"])
         self.assertEqual(f["pool_not_chosen"], 1)
         self.assertEqual(f["prefilter_blocked"], 2)
-        self.assertEqual(f["local_gate_skipped"], 1)
-        self.assertEqual(f["local_gate_would_skip"], 1)
-        self.assertEqual(f["local_gate_scored"], 3)
-        self.assertEqual(f["jev_judged"], 3)  # veto + score + jev_error
-        self.assertEqual(f["jev_acts"], 1)
-        self.assertEqual(f["jev_errors"], 1)
+        self.assertEqual(f["planner_judged"], 3)
+        self.assertEqual(f["planner_acts"], 1)
+        self.assertEqual(f["planner_errors"], 1)
         self.assertEqual(f["followup_judge_yes"], 1)
         self.assertEqual(f["followup_judge_no"], 1)
         self.assertEqual(f["followup_judge_error"], 1)
@@ -79,14 +75,12 @@ class OverviewBuilderTests(unittest.TestCase):
         class FakeStore:
             def get_trace(self, **kwargs):
                 return {"events": [1]}
-
             def list_traces(self, **kwargs):
                 return [
-                    {"trace_id": "t1", "reason": "local_gate_low(0.01<0.04)", "action": "silence"},
-                    {"trace_id": "t2", "reason": "semantic:score", "action": "reply"},
+                    {"trace_id": "t1", "reason": "planner:no(两人私聊)", "action": "silence"},
+                    {"trace_id": "t2", "reason": "planner:yes(可接)", "action": "reply"},
                 ]
-
-        res = web_api.build_traces(FakeStore(), keyword="local_gate")
+        res = web_api.build_traces(FakeStore(), keyword="私聊")
         self.assertEqual(res["count"], 1)
         self.assertEqual(res["traces"][0]["trace_id"], "t1")
 
@@ -167,34 +161,13 @@ class FollowupHistoryTests(unittest.TestCase):
 
 class ModuleSettingsValidationTests(unittest.TestCase):
     def test_whitelist_and_types(self) -> None:
-        updates = web_api.normalize_module_settings(
-            {
-                "local_gate_mode": "enforce",
-                "local_gate_threshold": "0.05",
-                "followup_enabled": "false",
-                "followup_backoff_seconds": "25, 50, 75",
-                "followup_max_chain_rounds": "3",
-                "followup_judge_provider_id": "chat_ok",
-            },
-            ["chat_ok"],
-        )
-        self.assertEqual(updates["local_gate_mode"], "enforce")
-        self.assertAlmostEqual(updates["local_gate_threshold"], 0.05)
-        self.assertIs(updates["followup_enabled"], False)
-        self.assertEqual(updates["followup_backoff_seconds"], [25, 50, 75])
-        self.assertEqual(updates["followup_max_chain_rounds"], 3)
-
-        for bad in (
-            {"is_admin": True},
-            {"local_gate_mode": "force"},
-            {"local_gate_threshold": 5},
-            {"followup_backoff_seconds": []},
-            {"followup_backoff_seconds": [0, 30]},
-            {"followup_judge_provider_id": "not_a_chat_provider"},
-            {},
-        ):
-            with self.assertRaises(ValueError, msg=str(bad)):
-                web_api.normalize_module_settings(bad, ["chat_ok"])
+        import importlib
+        wa = importlib.import_module("observability.web_api")
+        out = wa.normalize_module_settings({"judge_provider_id": "kimi/k2", "judge_timeout_seconds": 15, "candidate_pool_mode": "enforce"}, ["kimi/k2"])
+        self.assertEqual(out["judge_provider_id"], "kimi/k2")
+        self.assertEqual(out["judge_timeout_seconds"], 15)
+        with self.assertRaises(ValueError):
+            wa.normalize_module_settings({"followup_judge_provider_id": "x"}, [])
 
 
 class FakeConfig:
@@ -217,33 +190,24 @@ class FakeConfig:
 
 class HostSettingsSaveTests(unittest.IsolatedAsyncioTestCase):
     async def test_save_module_ui_settings_whitelist_and_persistence(self) -> None:
+        class _Cfg(dict):
+            def __init__(self, d):
+                super().__init__(d)
+                self.saved = 0
+            def save_config(self):
+                self.saved += 1
+        c = _Cfg({})
         p = object.__new__(AttentionGatePlugin)
-        cfg = FakeConfig()
-        p.config = cfg
-        p._chat_providers_for_ui = lambda: [{"id": "chat1", "model": "m1", "enabled": True}]  # type: ignore[assignment]
-
-        res = await p._save_module_ui_settings({"followup_enabled": True, "local_gate_threshold": 0.06})
-        self.assertTrue(res["ok"] if "ok" in res else True)
-        self.assertEqual(res["saved"], ["followup_enabled", "local_gate_threshold"])
-        self.assertEqual(cfg.data["local_gate_threshold"], 0.06)
-        self.assertEqual(cfg.saved, 1)
-
-        # 非法字段导致整批拒绝，不会部分写入
+        p.config = c
+        p._chat_providers_for_ui = lambda: [{"id": "kimi", "enabled": True}]
+        r = await p._save_module_ui_settings({"candidate_pool_mode": "enforce", "judge_timeout_seconds": 18})
+        self.assertTrue(r["ok"])
+        self.assertEqual(c["candidate_pool_mode"], "enforce")
+        self.assertEqual(c["judge_timeout_seconds"], 18)
+        self.assertEqual(c.saved, 1)
         with self.assertRaises(ValueError):
-            await p._save_module_ui_settings({"local_gate_mode": "shadow", "hack_key": 1})
-        self.assertNotIn("local_gate_mode", cfg.data)
-
-    def test_local_gate_ui_status_handles_missing_model(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            p = object.__new__(AttentionGatePlugin)
-            p.config = FakeConfig()
-            p.config.data["local_gate_model_path"] = "missing.json"
-            p.config.data["local_gate_mode"] = "shadow"
-            p._data_dir = Path(tmp)
-            st = p._local_gate_ui_status()
-            self.assertFalse(st["model_exists"])
-            self.assertFalse(st["model_valid"])
-            self.assertEqual(st["mode"], "shadow")
+            await p._save_module_ui_settings({"local_gate_mode": "shadow"})
+        self.assertNotIn("local_gate_mode", c)
 
 
 if __name__ == "__main__":

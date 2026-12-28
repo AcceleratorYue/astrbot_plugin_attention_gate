@@ -1,3 +1,27 @@
+## 0.15.0 (2026-12-28) — 架构升级：彻底移除 Jev，全面切换 LLM Planner / Replyer 解耦架构
+
+这是一次破坏性大版本重构：**彻底砍掉 NeoHorse-Jev-4B 概率题判别与整套概率加权策略**，统一使用一个轻量多模态大模型（LLM Planner）同时承担「主动回复门控」和「续聊窗口守门」。
+
+### 1. 架构：Planner / Replyer 解耦（类似 MaiBot 的 planner/replyer 思路）
+- **旧链路问题**：Jev 只给单条目标消息打 11 个孤立概率题，再通过阈值/软否决/冲动直通做加权投票。实测中「悼亡场合插嘴」风险分仅 0.08、价值分高达 2.05；低价值冲动直通（`impulse>=0.72, value>=1.2`）与弱点名直通（`value>=1.2`）放进了大量擦线凑数消息；主模型被迫在高误导性放行信号下频繁调 `keep_silent` 纠错。
+- **新链路（Planner → Replyer）**：
+  - **候选池合并**（保留，纯本地零成本）：8 秒窗口内突发消息合并排序，只让池内最优候选进入 Planner；
+  - **LLM Planner（新增 `planner.py`）**：把精简上下文（默认最近 14 条，带 `[Bot]`/`[回我]`/`[回别人]` 关系标签）+ 候选目标消息（含同一人紧接补充）+ **目标图片原图压缩直传**（多模态判词）交给统一判词模型，直接输出一行 JSON `{"should_reply": true/false, "reason": "..."}`。判词专门聚焦「说话对象、场合氛围（哀悼/争吵/敏感话题）、信息充分度、接话增量」，拿不准一律 NO；
+  - **Replyer（主聊天模型）**：仅在 Planner 判 YES 后接收干净的触发提示与 Planner 接话线索生成正文；原有 `precheck` 发送前复核、发送门控合并窗口与节奏控制继续兜底。
+
+### 2. 统一判词模型
+- 新增配置 `judge_provider_id`（默认空字符串以保持开源去个人化；留空时自动继承已有的 `followup_judge_provider_id`，仍为空则回退当前会话模型）、`judge_timeout_seconds`（默认 20 秒）、`planner_context_items`（默认 14 条）；
+- **主动回复 Planner 与续聊窗口判词共用同一个模型和超时配置**，共享官方 `ctx.llm_generate` 调用路径；调用失败/超时/解析失败一律 fail-silent 判 NO。
+
+### 3. 砍掉的东西（配置从 129 个精简到 **75 个**，`main.py` 从 5009 行减至 ~3540 行）
+- **删除文件/目录**：`local_gate.py`（本地小模型二筛）、`vision/`（独立视觉预观察模块）、`decision/policy.py`（概率加权策略引擎），以及对应的 Jev 测试文件；
+- **删除的配置项（54 个）**：`model`、`jev_provider_url`、`jev_max_state_chars`、`jev_max_total_chars`、`state_as_text`、`api_key`、`decision_backend`、`decision_provider_id`、`decision_policy`；11 个问题模板 `judge_questions` 及全部概率阈值（`mentioned_threshold`、`reply_value_threshold`、`risk_threshold`、`directed_elsewhere_threshold`、`has_reply_hook` 阈值等）；冲动/弱点名/重复惩罚参数；向量与重排预筛（`embedding_*`、`rerank_*`、`prefilter_enabled`）；`local_gate_*`；`vision_*` 独立预观察参数；`send_gate_jev_*`（发送窗口完整性改由本地 ONNX 节奏模型判断，零模型消耗）；
+- **WebUI 面板同步精简**：删除「本地二筛（local_gate）」面板；判断模型面板改为「**统一判词模型（LLM Planner / 续聊判词共用）**」（可选模型、超时与上下文条数，实时显示今日 Planner 判词统计）；漏斗改为「候选池筛除 → 本地预过滤拦截 → 进入 LLM Planner 判词 → Planner 放行」。**移除了 `decision-test` 付费测试按钮与接口**。
+
+### 4. 验证
+- 真实样本离线/在线对比测试：在 93 条过去 7 天真实群聊样本（含多模态图片）上，Kimi K3.2 Flash Planner 成功拦下了 Jev 放行的悼亡插嘴、退群刷屏、跨人摸头、命令机器人刷屏等失礼案例，同时捞回了 Jev 误拦的开放问题与好梗图（单样本评测成本仅约 ¥0.058）；
+- 全量 pytest 281 项测试全部通过（退出码 0），ruff 通过。改造前完整代码与配置已备份至本地 `archive` 目录。
+
 ## 0.14.13
 
 - 提示词分寸调整：主动回复目标说明从命令式的“你要回的是…”改为“主动回复候选（接不接由你结合心情与对方态度判断）”；移除“对方明确要求解释/办事就照常完整回应”的无条件服务表述，尊重模型对无理或越界请求的拒绝权（温和日常互动逻辑不变）。

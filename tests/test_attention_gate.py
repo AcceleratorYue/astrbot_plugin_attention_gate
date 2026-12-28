@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import sys
 import tempfile
 import time
@@ -16,23 +15,17 @@ sys.path.insert(0, str(ROOT))
 
 from astrbot.api.message_components import Plain  # noqa: E402
 
+import planner as planner_mod  # noqa: E402
 from main import (  # noqa: E402
     ACTIVE_CANDIDATE_EXTRA,
-    DEFAULT_GROUP_TOPIC_SCHEMES,
-    DEFAULT_QUESTIONS,
     POOL_EXTRA,
-    VERSION,
     AttentionGatePlugin,
-    cosine_similarity,
-    decide_answers,
-    extract_nouls,
     impulse_cue,
     normalize_group_schemes,
     normalize_interest_groups,
     normalize_interests,
     parse_topic_lines,
     profile_text,
-    question_schemes_to_questions,
 )
 
 
@@ -140,19 +133,10 @@ class HandlerTests(unittest.IsolatedAsyncioTestCase):
         plugin._data_dir = None
         plugin._ledger = lambda record: None
 
-        async def fake_call_jev(state, questions, **kwargs):
-            return {
-                "answers": {
-                    "is_persona_fit": {"type": "noul", "noul": 0.9},
-                    "is_group_topic_fit": {"type": "noul", "noul": 0.8},
-                    "is_good_moment": {"type": "noul", "noul": 0.9},
-                    "is_risky": {"type": "noul", "noul": 0.1},
-                    "is_continuation": {"type": "noul", "noul": 0.1},
-                    "reply_value": {"type": "score", "score": 2.0},
-                }
-            }
+        async def fake_judge(*args, **kwargs):
+            return True, "planner:yes(适合接话)", {"engine": "llm_planner", "decision": {"action": "reply"}}
 
-        plugin._call_jev = fake_call_jev  # type: ignore[assignment]
+        plugin._judge = fake_judge  # type: ignore[assignment]
         event = FakeEvent()
         requests = []
         async for request in plugin.on_group_message(event):
@@ -188,7 +172,7 @@ class HandlerTests(unittest.IsolatedAsyncioTestCase):
             calls.append(1)
             return {"answers": {}}
 
-        plugin._call_jev = fake_call_jev  # type: ignore[assignment]
+        plugin._judge = lambda *a, **k: asyncio.sleep(0, result=(False, 'planner:no', {}))
         event = FakeEvent()
         event.is_at_or_wake_command = True
         async for _ in plugin.on_group_message(event):
@@ -197,290 +181,7 @@ class HandlerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(plugin._state("123456789")["buffer"]), 1)
 
 
-class DecideTests(unittest.TestCase):
-    def test_persona_interest_can_act(self) -> None:
-        act, reason = decide_answers(
-            {
-                "is_persona_fit": 0.9,
-                "is_group_topic_fit": 0.1,
-                "is_good_moment": 0.8,
-                "is_risky": 0.1,
-                "is_continuation": 0.1,
-            },
-            1.8,
-            continuation=False,
-        )
-        self.assertTrue(act)
-        self.assertIn("value", reason)
-
-    def test_group_topic_can_act(self) -> None:
-        act, _ = decide_answers(
-            {
-                "is_persona_fit": 0.1,
-                "is_group_topic_fit": 0.9,
-                "is_good_moment": 0.8,
-                "is_risky": 0.1,
-            },
-            1.8,
-            continuation=False,
-        )
-        self.assertTrue(act)
-
-    def test_both_interests_low_passes(self) -> None:
-        act, _ = decide_answers(
-            {
-                "is_persona_fit": 0.1,
-                "is_group_topic_fit": 0.1,
-                "is_good_moment": 0.9,
-                "is_risky": 0.1,
-            },
-            2.5,
-            continuation=False,
-        )
-        self.assertFalse(act)
-
-    def test_risk_passes(self) -> None:
-        act, reason = decide_answers(
-            {
-                "is_persona_fit": 0.9,
-                "is_group_topic_fit": 0.9,
-                "is_good_moment": 0.9,
-                "is_risky": 0.8,
-            },
-            3.0,
-            continuation=False,
-        )
-        self.assertFalse(act)
-        self.assertIn("risk", reason)
-
-    def test_bad_moment_passes(self) -> None:
-        act, reason = decide_answers(
-            {
-                "is_persona_fit": 0.9,
-                "is_group_topic_fit": 0.9,
-                "is_good_moment": 0.1,
-                "is_risky": 0.1,
-            },
-            3.0,
-            continuation=False,
-        )
-        self.assertFalse(act)
-        self.assertIn("moment", reason)
-
-    def test_directed_to_other_passes_even_with_high_value(self) -> None:
-        act, reason = decide_answers(
-            {
-                "is_mentioned": 0.9,
-                "is_persona_fit": 0.9,
-                "is_group_topic_fit": 0.9,
-                "is_good_moment": 0.9,
-                "is_risky": 0.1,
-                "is_directed_elsewhere": 0.9,
-                "has_reply_hook": 0.3,
-            },
-            2.8,
-            continuation=False,
-        )
-        self.assertFalse(act)
-        self.assertIn("directed_elsewhere", reason)
-
-    def test_low_reply_hook_passes(self) -> None:
-        act, reason = decide_answers(
-            {
-                "is_persona_fit": 0.9,
-                "is_group_topic_fit": 0.9,
-                "is_good_moment": 0.9,
-                "is_risky": 0.1,
-                "has_reply_hook": 0.2,
-            },
-            2.8,
-            continuation=False,
-        )
-        self.assertFalse(act)
-        self.assertIn("no_reply_hook", reason)
-
-    def test_high_value_with_hook_and_no_direction_acts(self) -> None:
-        act, reason = decide_answers(
-            {
-                "is_persona_fit": 0.9,
-                "is_group_topic_fit": 0.9,
-                "is_good_moment": 0.9,
-                "is_risky": 0.1,
-                "is_directed_elsewhere": 0.2,
-                "has_reply_hook": 0.8,
-            },
-            2.8,
-            continuation=False,
-        )
-        self.assertTrue(act)
-        self.assertIn("value", reason)
-
-    def test_addressed_to_bot_by_name_bypasses_directed_gate(self) -> None:
-        act, reason = decide_answers(
-            {
-                "is_persona_fit": 0.9,
-                "is_group_topic_fit": 0.9,
-                "is_good_moment": 0.9,
-                "is_risky": 0.1,
-                "is_directed_elsewhere": 0.95,
-                "has_reply_hook": 0.2,
-            },
-            2.8,
-            continuation=False,
-            addressed_to_bot=True,
-        )
-        self.assertTrue(act)
-        self.assertIn("value", reason)
-
-    def test_answer_seeking_passes(self) -> None:
-        act, reason = decide_answers(
-            {
-                "is_persona_fit": 0.9,
-                "is_group_topic_fit": 0.9,
-                "is_good_moment": 0.9,
-                "is_risky": 0.1,
-                "is_directed_elsewhere": 0.2,
-                "has_reply_hook": 0.9,
-                "is_answer_seeking": 0.9,
-            },
-            2.8,
-            continuation=False,
-        )
-        self.assertFalse(act)
-        self.assertIn("answer_seeking", reason)
-
-    def test_answer_seeking_ignored_when_named(self) -> None:
-        act, reason = decide_answers(
-            {
-                "is_persona_fit": 0.9,
-                "is_group_topic_fit": 0.9,
-                "is_good_moment": 0.9,
-                "is_risky": 0.1,
-                "is_directed_elsewhere": 0.2,
-                "has_reply_hook": 0.9,
-                "is_answer_seeking": 0.9,
-            },
-            2.8,
-            continuation=False,
-            addressed_to_bot=True,
-        )
-        self.assertTrue(act)
-        self.assertIn("value", reason)
-
-    def test_incomplete_turn_passes(self) -> None:
-        act, reason = decide_answers(
-            {
-                "is_persona_fit": 0.9,
-                "is_group_topic_fit": 0.9,
-                "is_good_moment": 0.9,
-                "is_risky": 0.1,
-                "is_directed_elsewhere": 0.2,
-                "has_reply_hook": 0.9,
-                "is_answer_seeking": 0.1,
-                "is_complete_turn": 0.2,
-            },
-            2.8,
-            continuation=False,
-        )
-        self.assertFalse(act)
-        self.assertIn("incomplete_turn", reason)
-
-    def test_incomplete_turn_ignored_when_named(self) -> None:
-        act, reason = decide_answers(
-            {
-                "is_persona_fit": 0.9,
-                "is_group_topic_fit": 0.9,
-                "is_good_moment": 0.9,
-                "is_risky": 0.1,
-                "is_directed_elsewhere": 0.2,
-                "has_reply_hook": 0.9,
-                "is_answer_seeking": 0.1,
-                "is_complete_turn": 0.2,
-            },
-            2.8,
-            continuation=False,
-            addressed_to_bot=True,
-        )
-        self.assertTrue(act)
-        self.assertIn("value", reason)
-
-    def test_continuation_can_act_with_lower_value(self) -> None:
-        act, _ = decide_answers(
-            {
-                "is_persona_fit": 0.7,
-                "is_group_topic_fit": 0.2,
-                "is_good_moment": 0.8,
-                "is_risky": 0.1,
-                "is_continuation": 0.9,
-            },
-            1.2,
-            continuation=True,
-        )
-        self.assertTrue(act)
-
-    def test_mention_can_act(self) -> None:
-        act, _ = decide_answers(
-            {
-                "is_mentioned": 0.9,
-                "is_persona_fit": 0.1,
-                "is_group_topic_fit": 0.1,
-                "is_good_moment": 0.8,
-                "is_risky": 0.1,
-            },
-            1.2,
-            continuation=False,
-        )
-        self.assertTrue(act)
-
-    def test_low_value_passes(self) -> None:
-        act, _ = decide_answers(
-            {
-                "is_persona_fit": 0.9,
-                "is_group_topic_fit": 0.9,
-                "is_good_moment": 0.9,
-                "is_risky": 0.1,
-            },
-            0.8,
-            continuation=False,
-        )
-        self.assertFalse(act)
-
-    def test_impulse_can_act_without_interest(self) -> None:
-        act, reason = decide_answers(
-            {
-                "is_persona_fit": 0.1,
-                "is_group_topic_fit": 0.1,
-                "is_good_moment": 0.8,
-                "is_risky": 0.1,
-                "is_impulse": 0.9,
-            },
-            1.4,
-            continuation=False,
-        )
-        self.assertTrue(act)
-        self.assertIn("impulse", reason)
-
-    def test_impulse_high_risk_passes(self) -> None:
-        act, _ = decide_answers(
-            {
-                "is_persona_fit": 0.1,
-                "is_group_topic_fit": 0.1,
-                "is_good_moment": 0.9,
-                "is_risky": 0.4,
-                "is_impulse": 0.9,
-            },
-            2.0,
-            continuation=False,
-        )
-        self.assertFalse(act)
-
-
 class ParsingTests(unittest.TestCase):
-    def test_cosine_similarity(self) -> None:
-        self.assertAlmostEqual(cosine_similarity([1.0, 0.0], [1.0, 0.0]), 1.0)
-        self.assertAlmostEqual(cosine_similarity([1.0, 0.0], [0.0, 1.0]), 0.0)
-        self.assertEqual(cosine_similarity([], [1.0]), 0.0)
-
     def test_impulse_cue(self) -> None:
         self.assertTrue(impulse_cue("哈哈哈哈这什么鬼"))
         self.assertTrue(impulse_cue("这也太离谱了吧？"))
@@ -494,17 +195,6 @@ class ParsingTests(unittest.TestCase):
         self.assertEqual(result[0]["weight"], 80.0)
         self.assertEqual(result[0]["keywords"], ["MC"])
         self.assertIn("游戏", profile_text(result))
-
-    def test_extract_nouls_and_score(self) -> None:
-        nouls, score = extract_nouls(
-            {
-                "is_persona_fit": {"type": "noul", "noul": 0.7},
-                "reply_value": {"type": "score", "score": 2},
-                "ignore": {"type": "other"},
-            }
-        )
-        self.assertEqual(nouls["is_persona_fit"], 0.7)
-        self.assertEqual(score, 2.0)
 
     def test_interest_group_template_parsing(self) -> None:
         result = normalize_interest_groups(
@@ -560,63 +250,13 @@ class ParsingTests(unittest.TestCase):
         topics = parse_topic_lines(["游戏|80|MC", "bad line", "# comment"])
         self.assertEqual(len(topics), 1)
 
-    def test_question_template_parsing(self) -> None:
-        questions = question_schemes_to_questions(
-            [
-                {
-                    "id": "is_impulse",
-                    "enabled": True,
-                    "type": "noul",
-                    "instructions": "是否想接？",
-                    "true_criteria": "想",
-                    "false_criteria": "不想",
-                },
-                {
-                    "id": "reply_value",
-                    "enabled": True,
-                    "type": "score",
-                    "instructions": "价值",
-                    "score_levels": ["低", "中", "高"],
-                },
-            ]
-        )
-        self.assertEqual(questions["is_impulse"]["criteria"]["true"], "想")
-        self.assertEqual(questions["reply_value"]["criteria"], ["低", "中", "高"])
-
-    def test_questions_have_two_interest_layers(self) -> None:
-        self.assertIn("is_persona_fit", DEFAULT_QUESTIONS)
-        self.assertIn("is_group_topic_fit", DEFAULT_QUESTIONS)
-        self.assertIn("is_impulse", DEFAULT_QUESTIONS)
-        # 内置默认值不包含任何个人群号或话题模板，部署者按需配置。
-        self.assertEqual(DEFAULT_GROUP_TOPIC_SCHEMES, [])
-
-
-class EndpointTests(unittest.TestCase):
-    def _endpoint(self, value: str) -> str:
-        plugin = object.__new__(AttentionGatePlugin)
-        plugin.config = FakeConfig({"jev_provider_url": value})
-        return plugin._endpoint_url()
-
-    def test_root_url_adds_systemone(self) -> None:
-        self.assertEqual(
-            self._endpoint("http://127.0.0.1:8080"),
-            "http://127.0.0.1:8080/v1/systemone",
-        )
-
-    def test_v1_url_adds_systemone(self) -> None:
-        self.assertEqual(
-            self._endpoint("http://127.0.0.1:8080/v1"),
-            "http://127.0.0.1:8080/v1/systemone",
-        )
-
-    def test_full_systemone_url_is_kept(self) -> None:
-        url = "http://127.0.0.1:8080/v1/systemone"
-        self.assertEqual(self._endpoint(url), url)
-
-    def test_full_decision_url_is_kept(self) -> None:
-        url = "http://127.0.0.1:8080/v1/decision"
-        self.assertEqual(self._endpoint(url), url)
-
+    def test_planner_output_parsing(self) -> None:
+        d1 = planner_mod.parse_planner_output('{"should_reply": true, "reason": "开放话题"}')
+        self.assertTrue(d1["should_reply"])
+        self.assertEqual(d1["reason"], "开放话题")
+        d2 = planner_mod.parse_planner_output('前缀思考\n```json\n{"should_reply": false, "reason": "两人私聊"}\n```')
+        self.assertFalse(d2["should_reply"])
+        self.assertFalse(planner_mod.parse_planner_output("not json")["should_reply"])
 
 class ActiveCandidateCooldownTests(unittest.IsolatedAsyncioTestCase):
     def _plugin(
@@ -702,69 +342,6 @@ async def _raise_cancelled():
     raise asyncio.CancelledError
 
 
-class JevRequestTests(unittest.TestCase):
-    def test_no_key_omits_authorization_and_uses_configured_model(self) -> None:
-        import urllib.request
-        from unittest.mock import patch
-
-        plugin = object.__new__(AttentionGatePlugin)
-        plugin.config = FakeConfig(
-            {
-                "jev_provider_url": "http://127.0.0.1:8080",
-                "model": "NeoHorse-Jev-4B",
-                "api_key": "",
-            }
-        )
-        captured = {}
-
-        class Response:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *args):
-                return False
-
-            def read(self):
-                return b'{"answers": {}}'
-
-        def fake_urlopen(request, timeout=0):
-            captured["url"] = request.full_url
-            captured["headers"] = dict(request.header_items())
-            captured["body"] = request.data
-            return Response()
-
-        with patch.object(urllib.request, "urlopen", fake_urlopen):
-            plugin._call_jev_sync({"state": "x"}, {"q": {"type": "noul"}})
-
-        self.assertEqual(captured["url"], "http://127.0.0.1:8080/v1/systemone")
-        self.assertNotIn("Authorization", captured["headers"])
-        self.assertEqual(
-            captured["headers"].get("User-agent"),
-            f"astrbot-plugin-attention-gate/{VERSION}",
-        )
-        self.assertIn(b"NeoHorse-Jev-4B", captured["body"])
-        payload = json.loads(captured["body"].decode("utf-8"))
-        self.assertIsInstance(payload["state"], str)
-
-
-class JevTimeoutTests(unittest.IsolatedAsyncioTestCase):
-    async def test_send_gate_budget_clamps_configured_timeout(self) -> None:
-        plugin = object.__new__(AttentionGatePlugin)
-        plugin.config = FakeConfig({"jev_timeout_seconds": 25.0})
-        captured = {}
-
-        def fake_sync(state, questions, timeout=30.0):
-            captured["timeout"] = timeout
-            return {"answers": {}}
-
-        plugin._call_jev_sync = fake_sync  # type: ignore[assignment]
-        await plugin._call_jev({}, {}, timeout=1.5)
-        self.assertGreater(captured["timeout"], 0)
-        self.assertLessEqual(captured["timeout"], 1.5)
-        # 默认 25 秒不能让发送窗口里的请求一直占到最后。
-        self.assertLess(captured["timeout"], 25.0)
-
-
 class PrefilterTests(unittest.IsolatedAsyncioTestCase):
     def _plugin(self) -> AttentionGatePlugin:
         plugin = object.__new__(AttentionGatePlugin)
@@ -788,77 +365,17 @@ class PrefilterTests(unittest.IsolatedAsyncioTestCase):
         plugin._profile_embedding_cache = {}
         return plugin
 
-    async def test_embedding_low_skips_plain_chat(self) -> None:
+    async def test_local_prefilter_zero_model_calls(self) -> None:
         plugin = self._plugin()
-
-        async def fake_msg(text):
-            return [1.0, 0.0]
-
-        async def fake_profiles(group_id, docs):
-            return [[0.0, 1.0]]
-
-        plugin._get_message_embedding = fake_msg  # type: ignore[assignment]
-        plugin._get_profile_embeddings = fake_profiles  # type: ignore[assignment]
-        ok, reason = await plugin._prefilter(
-            "123456789",
-            {"content": "zzzzz", "sender_name": "张三"},
-        )
-        self.assertFalse(ok)
-        self.assertIn("prefilter_low", reason)
-
-    async def test_embedding_high_passes(self) -> None:
-        plugin = self._plugin()
-
-        async def fake_msg(text):
-            return [1.0, 0.0]
-
-        async def fake_profiles(group_id, docs):
-            return [[1.0, 0.0]]
-
-        plugin._get_message_embedding = fake_msg  # type: ignore[assignment]
-        plugin._get_profile_embeddings = fake_profiles  # type: ignore[assignment]
-        ok, reason = await plugin._prefilter(
-            "123456789",
-            {"content": "zzzzz", "sender_name": "张三"},
-        )
+        # plain chat passes local prefilter (semantics left to Planner)
+        ok, r = await plugin._prefilter("123", {"content": "普通一句话", "sender_name": "甲"})
         self.assertTrue(ok)
-        self.assertIn("embedding_high", reason)
-
-    async def test_impulse_cue_bypasses_low_match(self) -> None:
-        plugin = self._plugin()
-
-        async def fake_msg(text):
-            return [1.0, 0.0]
-
-        async def fake_profiles(group_id, docs):
-            return [[0.0, 1.0]]
-
-        plugin._get_message_embedding = fake_msg  # type: ignore[assignment]
-        plugin._get_profile_embeddings = fake_profiles  # type: ignore[assignment]
-        ok, reason = await plugin._prefilter(
-            "123456789",
-            {"content": "zzzzz？？哈哈", "sender_name": "张三"},
-        )
-        self.assertTrue(ok)
-        self.assertIn("impulse_cue_bypass", reason)
-
-    async def test_profile_embedding_splits_batches(self) -> None:
-        plugin = self._plugin()
-        plugin.config = FakeConfig({"embedding_batch_size": 10})
-        calls = []
-
-        class Provider:
-            async def get_embeddings(self, docs):
-                calls.append(len(docs))
-                return [[1.0, 0.0] for _ in docs]
-
-        plugin._embedding_provider = lambda: Provider()  # type: ignore[assignment]
-        docs = [f"doc{i}" for i in range(12)]
-        vectors = await plugin._get_profile_embeddings("g", docs)
-        self.assertIsNotNone(vectors)
-        self.assertEqual(calls, [10, 2])
-        self.assertEqual(len(vectors), 12)
-
+        # explicit stop cue blocked locally
+        ok2, r2 = await plugin._prefilter("123", {"content": "机器人别插话", "sender_name": "甲"})
+        self.assertFalse(ok2)
+        # empty text without image blocked
+        ok3, _ = await plugin._prefilter("123", {"content": "  ", "sender_name": "甲"})
+        self.assertFalse(ok3)
 
 class ProviderSelectionTests(unittest.IsolatedAsyncioTestCase):
     async def test_forces_main_chat_provider(self) -> None:
@@ -980,21 +497,6 @@ class PresenceTests(unittest.TestCase):
         )
         self.assertFalse(plugin._should_skip_presence({"kind": "at_one"}))
 
-    def test_state_carries_presence_facts(self) -> None:
-        plugin = object.__new__(AttentionGatePlugin)
-        plugin.config = FakeConfig({"context_window": 5})
-        plugin._states = {}
-        target = {
-            "message_id": "123",
-            "sender_name": "张三",
-            "content": "测试",
-            "presence": {"kind": "at_many", "at_others": 3, "quoted_other": False},
-        }
-        state = plugin._build_state(FakeEvent(), "g", {"buffer": []}, target)
-        self.assertEqual(state["presence"]["kind"], "at_many")
-        self.assertEqual(state["presence"]["at_other_count"], 3)
-        self.assertIn("发起话题", state["presence"]["hint"])
-
     def test_state_hints_for_quote_variants(self) -> None:
         from main import AttentionGatePlugin
 
@@ -1008,6 +510,11 @@ class PresenceTests(unittest.TestCase):
                 {"sender_id": "20000", "presence": {"kind": kind}}, "g"
             )
             self.assertIn(needle, view["hint"], kind)
+
+    def test_presence_view_helper_still_works(self) -> None:
+        view = AttentionGatePlugin._presence_view({"sender_id": "1", "presence": {"kind": "at_many", "at_others": 3}}, "g")
+        self.assertEqual(view["kind"], "at_many")
+        self.assertIn("发起话题", view["hint"])
 
 
 class CandidatePoolTests(unittest.IsolatedAsyncioTestCase):
@@ -1279,37 +786,6 @@ class CandidatePoolTests(unittest.IsolatedAsyncioTestCase):
             {"pool_id": "p1", "pool_choice_id": "m2", "pool_fallback": False},
         )
         self.assertIsNone(plugin._pool_info(SimpleNamespace()))
-
-    def test_trim_compresses_persona_before_dropping_conversation(self) -> None:
-        """体积超限时先压人格，不应先丢对话。"""
-
-        plugin = self._plugin({})
-        state = {
-            "bot_persona": "人" * 3000,
-            "recent_conversation": ["消息一", "消息二", "消息三"],
-            "target_message": {"content": "目标"},
-        }
-        fitted = plugin._fit_jev_state(state, max_chars=1500)
-        self.assertLessEqual(len(fitted["bot_persona"]), 1200)
-        self.assertEqual(len(fitted["recent_conversation"]), 3)
-
-    def test_trim_protects_target_and_turn(self) -> None:
-        plugin = self._plugin({})
-        state = {
-            "bot_persona": "人" * 3000,
-            "recent_conversation": ["长" * 300 for _ in range(20)],
-            "recent_unanswered": [{"content": "长" * 200} for _ in range(6)],
-            "target_message": {
-                "content": "目标内容" * 60,
-                "turn": [{"content": "长" * 300} for _ in range(6)],
-                "wait_batch": [{"content": "长" * 200} for _ in range(10)],
-            },
-        }
-        fitted = plugin._fit_jev_state(state, max_chars=2000)
-        target = fitted["target_message"]
-        self.assertTrue(target.get("content"))
-        self.assertGreaterEqual(len(target.get("turn") or []), 2)
-        self.assertLessEqual(plugin._jev_state_size(fitted), 2000)
 
     def test_same_sender_consecutive_messages_merge(self) -> None:
         """同一个人连续发两句，应合并成一个候选并合并评分文本。"""
@@ -1694,35 +1170,6 @@ class StateTests(unittest.TestCase):
         self.assertTrue(self.plugin._group_allowed("123456789"))
         self.assertFalse(self.plugin._group_allowed("123456"))
 
-    def test_missing_group_topics_removes_group_topic_question(self) -> None:
-        self.plugin.config = FakeConfig(
-            {
-                "judge_questions": [
-                    {"id": "is_persona_fit", "type": "noul", "instructions": "a"},
-                    {"id": "is_group_topic_fit", "type": "noul", "instructions": "b"},
-                ],
-                "group_topic_schemes": [],
-            }
-        )
-        questions = self.plugin._questions("1", "999999")
-        self.assertIn("is_persona_fit", questions)
-        self.assertNotIn("is_group_topic_fit", questions)
-
-    def test_group_topics_keep_group_topic_question(self) -> None:
-        self.plugin.config = FakeConfig(
-            {
-                "judge_questions": [
-                    {"id": "is_persona_fit", "type": "noul", "instructions": "a"},
-                    {"id": "is_group_topic_fit", "type": "noul", "instructions": "b"},
-                ],
-                "group_topic_schemes": [
-                    {"group_id": "999999", "topics": ["游戏|80|游戏,MC"]}
-                ],
-            }
-        )
-        questions = self.plugin._questions("1", "999999")
-        self.assertIn("is_group_topic_fit", questions)
-
     def test_hourly_limit(self) -> None:
         state = self.plugin._state("g")
         self.assertFalse(self.plugin._hour_limit_reached(state, 1000.0))
@@ -1763,106 +1210,6 @@ class StateTests(unittest.TestCase):
         self.assertEqual(len(state["unanswered"]), 1)
         self.assertEqual(state["unanswered"][0]["content"], "还没接的话")
 
-    def test_post_reply_penalty(self) -> None:
-        self.plugin.config = FakeConfig(
-            {
-                "reply_value_threshold": 1.8,
-                "post_reply_penalty_seconds": 600,
-                "post_reply_threshold_penalty": 0.2,
-            }
-        )
-        state = self.plugin._state("g")
-        state["last_proactive_at"] = __import__("time").time()
-        th = self.plugin._thresholds_for_state(state)
-        self.assertAlmostEqual(th["reply_value"], 2.0)
-
-    def test_user_attention_penalty(self) -> None:
-        self.plugin.config = FakeConfig(
-            {
-                "reply_value_threshold": 1.8,
-                "user_attention_window_seconds": 1800,
-                "user_repeat_penalty": 0.15,
-            }
-        )
-        state = self.plugin._state("g")
-        state["user_dispatches"]["u1"] = __import__("collections").deque(
-            [__import__("time").time()]
-        )
-        th = self.plugin._thresholds_for_state(state, "u1")
-        self.assertAlmostEqual(th["reply_value"], 1.95)
-        self.assertAlmostEqual(
-            self.plugin._thresholds_for_state(state, "u2")["reply_value"], 1.8
-        )
-
-    def test_jev_state_is_bounded(self) -> None:
-        self.plugin.config = FakeConfig({"jev_max_state_chars": 2200})
-        state = {
-            "recent_conversation": [f"消息{i} " + "长" * 200 for i in range(20)],
-            "recent_unanswered": [{"content": "长" * 200} for _ in range(6)],
-            "target_message": {
-                "content": "长" * 500,
-                "turn": [{"content": "长" * 300} for _ in range(6)],
-                "wait_batch": [{"content": "长" * 200} for _ in range(20)],
-            },
-        }
-        result = self.plugin._fit_jev_state(state)
-        self.assertLessEqual(
-            len(__import__("json").dumps(result, ensure_ascii=False)), 2200
-        )
-
-    def test_jev_state_budget_uses_wire_size(self) -> None:
-        """预算按真正发出去的序列化算（state_as_text 带缩进），不是紧凑串。"""
-
-        self.plugin.config = FakeConfig({"jev_max_state_chars": 2200})
-        state = {
-            "bot_persona": "人" * 3000,
-            "recent_conversation": [f"消息{i} " + "长" * 200 for i in range(20)],
-            "recent_unanswered": [{"content": "长" * 200} for _ in range(6)],
-            "target_message": {
-                "content": "长" * 500,
-                "turn": [{"content": "长" * 300} for _ in range(6)],
-                "wait_batch": [{"content": "长" * 200} for _ in range(20)],
-            },
-        }
-        result = self.plugin._fit_jev_state(state)
-        self.assertLessEqual(self.plugin._jev_state_size(result), 2200)
-        self.assertLessEqual(len(result["bot_persona"]), 1200)
-
-    def test_questions_eat_into_state_budget(self) -> None:
-        """预算按 state + questions 合计算：问题越大，留给 state 的越少。"""
-
-        self.plugin.config = FakeConfig(
-            {"jev_max_total_chars": 7000, "jev_max_state_chars": 10000}
-        )
-        big_questions = {"q": {"instructions": "问" * 3000}}
-        state = {"recent_conversation": ["长" * 300 for _ in range(20)]}
-        fitted = self.plugin._fit_jev_state(state, questions=big_questions)
-        q_size = len(json.dumps(big_questions, ensure_ascii=False))
-        self.assertLessEqual(self.plugin._jev_state_size(fitted) + q_size, 7000)
-
-    def test_state_budget_without_questions(self) -> None:
-        self.plugin.config = FakeConfig(
-            {"jev_max_total_chars": 7000, "jev_max_state_chars": 10000}
-        )
-        state = {"recent_conversation": ["长" * 300 for _ in range(20)]}
-        fitted = self.plugin._fit_jev_state(state)
-        self.assertLessEqual(self.plugin._jev_state_size(fitted), 7000)
-
-    def test_jev_state_size_compact_when_not_text(self) -> None:
-        self.plugin.config = FakeConfig({"state_as_text": False})
-        state = {"a": [1, 2, 3], "b": "x" * 100}
-        self.assertEqual(
-            self.plugin._jev_state_size(state),
-            len(json.dumps(state, ensure_ascii=False)),
-        )
-
-    def test_judge_budget_prefers_explicit_timeout(self) -> None:
-        plugin = object.__new__(AttentionGatePlugin)
-        plugin.config = FakeConfig({"jev_timeout_seconds": 9.0})
-        self.assertAlmostEqual(plugin._judge_budget(2.5), 2.5)
-        self.assertAlmostEqual(plugin._judge_budget(None), 9.0)
-        self.assertAlmostEqual(plugin._judge_budget(0.0), 0.2)
-
     def test_target_turn_groups_same_sender(self) -> None:
         state = self.plugin._state("g")
         state["buffer"].extend(
@@ -1877,154 +1224,58 @@ class StateTests(unittest.TestCase):
         self.assertEqual([x["content"] for x in turn], ["后半句"])
 
 
-class JudgeBudgetTests(unittest.IsolatedAsyncioTestCase):
-    """判定内部预算：视觉、Jev、422 重试共享一个 deadline。"""
-
-    async def test_judge_retries_once_on_422(self) -> None:
-        plugin = object.__new__(AttentionGatePlugin)
-        plugin.config = FakeConfig({"jev_max_state_chars": 10000})
-        plugin._states = {}
-        calls: list[int] = []
-
-        plugin._build_state = lambda *a, **k: {"target_message": {"content": "x"}}  # type: ignore[assignment]
-        plugin._questions = lambda *a, **k: {"q": {"type": "noul"}}  # type: ignore[assignment]
-
-        async def fake_call(state, questions, *, timeout=None):
-            calls.append(1)
-            if len(calls) == 1:
-                raise RuntimeError('HTTP 422: {"code":"JEV_UPSTREAM_REJECTED"}')
-            return {"answers": {}}
-
-        plugin._call_jev = fake_call  # type: ignore[assignment]
-        event = FakeEvent()
-        await plugin._judge(
-            event,
-            "123456789",
-            plugin._state("123456789"),
-            {"message_id": "1", "sender_name": "张三", "content": "测试"},
-        )
-        self.assertEqual(len(calls), 2)
-
-    async def test_judge_gives_up_after_retry(self) -> None:
-        plugin = object.__new__(AttentionGatePlugin)
-        plugin.config = FakeConfig({"jev_max_state_chars": 10000})
-        plugin._states = {}
-        plugin._build_state = lambda *a, **k: {"target_message": {"content": "x"}}  # type: ignore[assignment]
-        plugin._questions = lambda *a, **k: {"q": {"type": "noul"}}  # type: ignore[assignment]
-
-        async def always_422(state, questions, *, timeout=None):
-            raise RuntimeError("HTTP 422: nope")
-
-        plugin._call_jev = always_422  # type: ignore[assignment]
-        event = FakeEvent()
-        act, reason, _ = await plugin._judge(
-            event,
-            "123456789",
-            plugin._state("123456789"),
-            {"message_id": "1", "sender_name": "张三", "content": "测试"},
-        )
-        self.assertFalse(act)
-        self.assertTrue(reason.startswith("jev_error"))
-
-    async def test_judge_budget_exhausted_skips_model(self) -> None:
-        """前置阶段吃掉预算后，不再发起模型调用。"""
-
-        plugin = object.__new__(AttentionGatePlugin)
-        plugin.config = FakeConfig({"jev_timeout_seconds": 8.0})
-        plugin._states = {}
-        calls: list[int] = []
-
-        plugin._questions = lambda *a, **k: {"q": {"type": "noul"}}  # type: ignore[assignment]
-
-        def slow_build(*a, **k):
-            time.sleep(0.45)
-            return {"target_message": {"content": "x"}}
-
-        plugin._build_state = slow_build  # type: ignore[assignment]
-
-        async def fake_call(state, questions, *, timeout=None):
-            calls.append(1)
-            return {"answers": {}}
-
-        plugin._call_jev = fake_call  # type: ignore[assignment]
-        event = FakeEvent()
-        act, reason, _ = await plugin._judge(
-            event,
-            "123456789",
-            plugin._state("123456789"),
-            {"message_id": "1", "sender_name": "张三", "content": "测试"},
-            timeout=0.5,
-        )
-        self.assertFalse(act)
-        self.assertEqual(reason, "budget_exhausted")
-        self.assertEqual(calls, [])
-
-    async def test_judge_shares_budget_with_vision(self) -> None:
-        plugin = object.__new__(AttentionGatePlugin)
-        plugin.config = FakeConfig({"jev_timeout_seconds": 8.0})
-        plugin._states = {}
-        plugin._questions = lambda *a, **k: {"q": {"type": "noul"}}  # type: ignore[assignment]
-        plugin._build_state = lambda *a, **k: {"target_message": {"content": "x"}}  # type: ignore[assignment]
-
-        seen: dict[str, float] = {}
-
-        class Vision:
-            enabled = True
-
-            async def observe(self, urls, text="", source="", timeout=None):
-                seen["vision"] = float(timeout or 0)
-                return []
-
-        plugin._vision = Vision()
-        jev_timeout: list[float] = []
-
-        async def fake_call(state, questions, *, timeout=None):
-            jev_timeout.append(float(timeout or 0))
-            return {"answers": {}}
-
-        plugin._call_jev = fake_call  # type: ignore[assignment]
-        event = FakeEvent()
-        await plugin._judge(
-            event,
-            "123456789",
-            plugin._state("123456789"),
-            {
-                "message_id": "1",
-                "sender_name": "张三",
-                "content": "测试",
-                "image_urls": ["http://x/1.png"],
-            },
-            timeout=1.0,
-        )
-        self.assertLessEqual(seen["vision"], 0.4 + 1e-6)
-        self.assertLessEqual(jev_timeout[0], 1.0)
-
-    async def test_judge_skips_retry_when_budget_spent(self) -> None:
-        plugin = object.__new__(AttentionGatePlugin)
-        plugin.config = FakeConfig({"jev_timeout_seconds": 8.0})
-        plugin._states = {}
-        plugin._questions = lambda *a, **k: {"q": {"type": "noul"}}  # type: ignore[assignment]
-        plugin._build_state = lambda *a, **k: {"target_message": {"content": "x"}}  # type: ignore[assignment]
-        calls: list[int] = []
-
-        async def slow_422(state, questions, *, timeout=None):
-            calls.append(1)
-            time.sleep(0.45)
-            raise RuntimeError('HTTP 422: {"code":"JEV_UPSTREAM_REJECTED"}')
-
-        plugin._call_jev = slow_422  # type: ignore[assignment]
-        event = FakeEvent()
-        act, reason, _ = await plugin._judge(
-            event,
-            "123456789",
-            plugin._state("123456789"),
-            {"message_id": "1", "sender_name": "张三", "content": "测试"},
-            timeout=0.5,
-        )
-        self.assertFalse(act)
-        self.assertEqual(reason, "budget_exhausted")
-        self.assertEqual(len(calls), 1)
-
-
 if __name__ == "__main__":
     unittest.main()
+
+class PlannerJudgeTests(unittest.IsolatedAsyncioTestCase):
+    """LLM Planner 门控判词：调用统一判词模型、解析 JSON、失败 fail-silent。"""
+
+    def _mk_plugin(self, reply_text: str) -> tuple[AttentionGatePlugin, dict]:
+        plugin = object.__new__(AttentionGatePlugin)
+        plugin.config = FakeConfig({"judge_provider_id": "starryapi_kimi/kimi-k3.2-flash", "judge_timeout_seconds": 15.0})
+        plugin._states = {}
+        captured: dict = {}
+
+        class Ctx:
+            def get_provider_by_id(self, pid):
+                return object() if pid == "starryapi_kimi/kimi-k3.2-flash" else None
+
+            async def llm_generate(self, **kw):
+                captured.update(kw)
+                return SimpleNamespace(completion_text=reply_text)
+
+        plugin.context = Ctx()
+        return plugin, captured
+
+    async def test_planner_yes_returns_act_and_reason(self) -> None:
+        plugin, cap = self._mk_plugin('{"should_reply": true, "reason": "群友抛梗开放可接"}')
+        ev = FakeEvent()
+        st = plugin._state("123456789")
+        st["buffer"].append({"message_id": "0", "sender_name": "甲", "sender_id": "11", "content": "前情一句", "ts": time.time() - 2})
+        act, reason, detail = await plugin._judge(ev, "123456789", st, {"message_id": "1", "sender_name": "张三", "sender_id": "10001", "content": "笑死，又来"})
+        self.assertTrue(act)
+        self.assertIn("planner:yes", reason)
+        self.assertEqual(detail["engine"], "llm_planner")
+        self.assertEqual(cap["chat_provider_id"], "starryapi_kimi/kimi-k3.2-flash")
+        self.assertIn("前情一句", cap["prompt"])
+        self.assertIsNone(cap["tools"])
+
+    async def test_planner_no_returns_false(self) -> None:
+        plugin, _ = self._mk_plugin('{"should_reply": false, "reason": "两人在悼念不宜插嘴"}')
+        ev = FakeEvent()
+        act, reason, detail = await plugin._judge(ev, "123456789", plugin._state("123456789"), {"message_id": "2", "sender_name": "七七", "sender_id": "22", "content": "可是她不在了"})
+        self.assertFalse(act)
+        self.assertIn("悼念", reason)
+        self.assertEqual(detail["decision"]["action"], "silence")
+
+    async def test_planner_exception_fail_silent_no(self) -> None:
+        plugin, _ = self._mk_plugin("unused")
+        async def bad(**kw):
+            raise RuntimeError("network timeout")
+        plugin.context.llm_generate = bad
+        ev = FakeEvent()
+        act, reason, _ = await plugin._judge(ev, "123456789", plugin._state("123456789"), {"message_id": "3", "sender_name": "张三", "sender_id": "10001", "content": "x"})
+        self.assertFalse(act)
+        self.assertIn("planner_error", reason)
+
+

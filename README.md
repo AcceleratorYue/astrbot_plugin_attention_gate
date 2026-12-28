@@ -1,4 +1,12 @@
-# 消息发送门控（astrbot_plugin_attention_gate）
+# 更好的消息门控（LLM Planner / Replyer 解耦版）
+
+> **⚠️ v0.15.0 重大架构升级说明**：自 **v0.15.0** 起，本插件**已彻底移除 NeoHorse-Jev / systemone 概率判别、向量与重排预筛、本地小模型二筛（local_gate）和独立视觉预观察模块**。
+> 现在采用 **LLM Planner / Replyer 解耦架构**：本地候选池合并突发消息后，由**统一判词模型**（多模态 Flash LLM，配置 `judge_provider_id`）结合上下文关系与目标原图直接判断「该不该主动插话」；判 YES 才交给主聊天模型（Replyer）生成。主动回复 Planner 与续聊窗口守门**共用同一个判词模型**。配置项从 129 个精简至 **75 个**。
+>
+> 下文若为早期版本介绍中的 Jev / 阈值表等内容属于历史架构文档，配置与判定逻辑一律以 `_conf_schema.json` 和当前 WebUI「门控与模型」面板为准。
+
+---
+
 
 项目仓库：<https://github.com/AcceleratorYue/astrbot_plugin_attention_gate>
 

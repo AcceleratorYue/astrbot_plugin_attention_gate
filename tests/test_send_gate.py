@@ -153,8 +153,8 @@ class SchemaOrderTests(unittest.TestCase):
         )
         for key in (
             "enable",
-            "api_key",
-            "jev_timeout_seconds",
+            "judge_provider_id",
+            "judge_timeout_seconds",
             "persona",
             "interest_groups",
             "group_topic_schemes",
@@ -164,7 +164,7 @@ class SchemaOrderTests(unittest.TestCase):
         ):
             self.assertIn(key, schema)
         self.assertTrue(schema["enable"]["description"].startswith("【基础】"))
-        self.assertTrue(schema["api_key"]["description"].startswith("【Jev】"))
+        self.assertTrue(schema["judge_provider_id"]["description"].startswith("【Planner】"))
         self.assertTrue(
             schema["send_gate_enable"]["description"].startswith("【发送门控】")
         )
@@ -174,26 +174,6 @@ class SchemaOrderTests(unittest.TestCase):
         self.assertEqual(schema["bot_names"]["default"], [])
         self.assertEqual(schema["interest_groups"]["default"], [])
         self.assertEqual(schema["group_topic_schemes"]["default"], [])
-        self.assertIs(schema["api_key"].get("secret"), True)
-
-
-class JevStateLimitTests(unittest.TestCase):
-    def test_fit_jev_state_hard_limit(self):
-        plugin = object.__new__(plugin_main.AttentionGatePlugin)
-        plugin.config = FakeConfig({"jev_max_state_chars": 2000})
-        state = {
-            "recent_conversation": ["长" * 2000 for _ in range(20)],
-            "recent_unanswered": [{"content": "长" * 2000} for _ in range(10)],
-            "target_message": {
-                "content": "长" * 2000,
-                "turn": [{"content": "长" * 2000} for _ in range(6)],
-                "wait_batch": [{"content": "长" * 2000} for _ in range(10)],
-            },
-        }
-        result = plugin._fit_jev_state(state)
-        self.assertLessEqual(
-            len(__import__("json").dumps(result, ensure_ascii=False)), 2000
-        )
 
 
 class DryRunObserverTests(unittest.TestCase):
@@ -300,9 +280,9 @@ class DryRunObserverTests(unittest.TestCase):
                     "send_gate_enforce_private": False,
                     "send_gate_min_wait_seconds": 0,
                     "send_gate_max_window_seconds": 1,
-                    "send_gate_jev_enable": True,
-                    "send_gate_jev_complete_threshold": 0.65,
-                    "send_gate_jev_incomplete_wait_seconds": 0,
+                    "send_gate_llm_completeness_enable": True,
+                    "send_gate_llm_complete_threshold": 0.65,
+                    "send_gate_llm_incomplete_wait_seconds": 0,
                 }
             ),
             data_dir_getter=lambda: Path(self.tmp.name),

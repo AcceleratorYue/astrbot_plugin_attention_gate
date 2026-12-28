@@ -1091,7 +1091,7 @@ class FollowUpPluginIntegrationTests(unittest.IsolatedAsyncioTestCase):
         p.context.llm_generate = boom  # type: ignore[assignment]
         d2 = await p._followup_judge("123", "话", [_rec("m", "嗯")])
         self.assertFalse(d2["should_reply"])
-        self.assertEqual(p._ledger_records[-1]["reason"], "followup_judge_error")
+        self.assertTrue(str(p._ledger_records[-1]["reason"]).startswith("judge_error:"))
 
     async def test_plugin_followup_reply_builds_plugin_wakeup_event(self) -> None:
         p = self._plugin({"proactive_reply_mode": "quote"})
@@ -1185,9 +1185,9 @@ class DefaultConfigHygieneTests(unittest.TestCase):
         schema = json.loads(
             (ROOT / "_conf_schema.json").read_text(encoding="utf-8")
         )
-        self.assertEqual(schema["followup_judge_provider_id"]["default"], "")
+        self.assertEqual(schema["judge_provider_id"]["default"], "")
         self.assertEqual(
-            schema["followup_judge_provider_id"].get("_special"), "select_provider"
+            schema["judge_provider_id"].get("_special"), "select_provider"
         )
         self.assertEqual(fu.DEFAULT_PROVIDER_ID, "")
         for key in ("bot_names", "other_bot_ids", "interest_groups", "group_topic_schemes"):

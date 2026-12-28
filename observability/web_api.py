@@ -666,7 +666,7 @@ def build_funnel(
                         stats["local_gate_would_skip"] += 1
                 if rsn_lower in ("pool_not_chosen", "pool_fallback_not_chosen"):
                     stats["pool_not_chosen"] += 1
-                elif rsn_lower.startswith(("prefilter_low", "rerank_low")):
+                elif rsn_lower.startswith(("prefilter_low", "rerank_low", "empty_text", "explicit_stop_cue")):
                     stats["prefilter_blocked"] += 1
                 elif rsn_lower.startswith("local_gate_low"):
                     stats["local_gate_skipped"] += 1
@@ -677,13 +677,13 @@ def build_funnel(
                         stats["followup_judge_yes"] += 1
                     else:
                         stats["followup_judge_no"] += 1
-                elif rsn_lower.startswith(("semantic:", "jev_error", "budget_exhausted", "jev_bad_response")):
+                elif rsn_lower.startswith(("semantic:", "planner:", "planner_error", "jev_error")):
                     stats["jev_judged"] += 1
                     if row.get("act"):
                         stats["jev_acts"] += 1
-                    if rsn_lower.startswith("jev_error"):
+                    if rsn_lower.startswith(("jev_error", "planner_error")):
                         stats["jev_errors"] += 1
-    return {"ok": True, "window": name, "since": since, **stats}
+    return {"ok": True, "window": name, "since": since, **stats, "planner_judged": stats.get("jev_judged", 0), "planner_acts": stats.get("jev_acts", 0), "planner_errors": stats.get("jev_errors", 0)}
 
 
 def build_pool_stats(
@@ -725,101 +725,59 @@ def build_pool_stats(
 def normalize_module_settings(
     payload: Any, chat_provider_ids: list[str] | tuple[str, ...] | None = None
 ) -> dict[str, Any]:
-    """严格校验并只提取白名单配置项；非法输入抛 ValueError，不做部分写入。"""
-
     if not isinstance(payload, dict):
         raise ValueError("请求体必须是 JSON 对象")
     allowed_keys = {
-        "local_gate_mode", "local_gate_threshold", "local_gate_model_path",
+        "judge_provider_id", "judge_timeout_seconds", "planner_context_items",
         "candidate_pool_mode", "candidate_pool_window_seconds",
         "candidate_pool_merge_seconds", "candidate_pool_override_margin",
         "followup_enabled", "followup_after_main_reply", "followup_respect_quiet_hours",
         "followup_max_chain_rounds", "followup_max_chain_seconds",
-        "followup_judge_timeout_seconds", "followup_reply_timeout_seconds",
-        "followup_backoff_seconds", "followup_judge_provider_id",
+        "followup_reply_timeout_seconds", "followup_backoff_seconds",
     }
     unknown = set(str(k) for k in payload.keys()) - allowed_keys
     if unknown:
         raise ValueError(f"不支持的配置字段: {', '.join(sorted(unknown))}")
     allowed: dict[str, Any] = {}
-
-    def _bool_key(key: str) -> None:
-        if key in payload:
-            value = payload[key]
-            if isinstance(value, bool):
-                allowed[key] = value
-            elif isinstance(value, str) and value.strip().lower() in _TRUE_TEXT | _FALSE_TEXT:
-                allowed[key] = value.strip().lower() in _TRUE_TEXT
-            else:
-                raise ValueError(f"{key} 必须是布尔值")
-
-    def _float_key(key: str, lo: float, hi: float) -> None:
-        if key in payload:
-            v = _opt_float(payload[key])
-            if v is None or v < lo or v > hi:
-                raise ValueError(f"{key} 必须在 [{lo}, {hi}] 范围内")
-            allowed[key] = round(v, 6)
-
-    def _int_key(key: str, lo: int, hi: int) -> None:
-        if key in payload:
-            try:
-                v = int(payload[key])
-            except (TypeError, ValueError):
-                raise ValueError(f"{key} 必须是整数") from None
-            if v < lo or v > hi:
-                raise ValueError(f"{key} 必须在 [{lo}, {hi}] 之间")
-            allowed[key] = v
-
-    def _mode_key(key: str) -> None:
-        if key in payload:
-            v = str(payload[key] or "").strip().lower()
-            if v not in MODULE_BACKENDS:
-                raise ValueError(f"{key} 只能是 off / shadow / enforce")
-            allowed[key] = v
-
-    _mode_key("local_gate_mode")
-    _float_key("local_gate_threshold", 0.001, 0.95)
-    if "local_gate_model_path" in payload:
-        path_str = str(payload["local_gate_model_path"] or "").strip()
-        if not path_str or len(path_str) > 300:
-            raise ValueError("local_gate_model_path 长度需为 1-300 字符")
-        allowed["local_gate_model_path"] = path_str
-
-    _mode_key("candidate_pool_mode")
-    _float_key("candidate_pool_window_seconds", 2, 120)
-    _float_key("candidate_pool_merge_seconds", 0, 120)
-    _float_key("candidate_pool_override_margin", 0, 20)
-
-    _bool_key("followup_enabled")
-    _bool_key("followup_after_main_reply")
-    _bool_key("followup_respect_quiet_hours")
-    _int_key("followup_max_chain_rounds", 1, 20)
-    _int_key("followup_max_chain_seconds", 60, 86400)
-    _float_key("followup_judge_timeout_seconds", 1, 120)
-    _float_key("followup_reply_timeout_seconds", 5, 600)
+    bool_keys = ("followup_enabled", "followup_after_main_reply", "followup_respect_quiet_hours")
+    for bk in bool_keys:
+        if bk in payload:
+            v = payload[bk]
+            if isinstance(v, str):
+                v = v.strip().lower() in ("1", "true", "yes", "on")
+            allowed[bk] = bool(v)
+    int_specs = {"judge_timeout_seconds": (2, 120), "planner_context_items": (4, 40), "followup_max_chain_rounds": (1, 20), "followup_max_chain_seconds": (60, 86400)}
+    for ik, (lo, hi) in int_specs.items():
+        if ik in payload:
+            v = float(payload[ik])
+            if not (lo <= v <= hi):
+                raise ValueError(f"{ik} 必须在 [{lo}, {hi}] 范围内")
+            allowed[ik] = int(v)
+    float_specs = {"candidate_pool_window_seconds": (2, 120), "candidate_pool_merge_seconds": (0, 120), "candidate_pool_override_margin": (0, 20), "followup_reply_timeout_seconds": (5, 600)}
+    for fk, (lo, hi) in float_specs.items():
+        if fk in payload:
+            v = float(payload[fk])
+            if not (lo <= v <= hi):
+                raise ValueError(f"{fk} 必须在 [{lo}, {hi}] 范围内")
+            allowed[fk] = round(v, 6)
+    if "candidate_pool_mode" in payload:
+        m = str(payload["candidate_pool_mode"] or "").strip().lower()
+        if m not in ("off", "shadow", "enforce"):
+            raise ValueError("candidate_pool_mode 只能是 off / shadow / enforce")
+        allowed["candidate_pool_mode"] = m
+    if "judge_provider_id" in payload:
+        pid = str(payload["judge_provider_id"] or "").strip()
+        if pid and chat_provider_ids and pid not in chat_provider_ids:
+            raise ValueError(f"judge_provider_id 不是可用的聊天模型 Provider: {pid}")
+        allowed["judge_provider_id"] = pid
     if "followup_backoff_seconds" in payload:
-        raw = payload["followup_backoff_seconds"]
-        if isinstance(raw, str):
-            raw = [x for x in re.split(r"[,，\s]+", raw.strip()) if x]
-        if not isinstance(raw, list) or not raw or len(raw) > 6:
-            raise ValueError("followup_backoff_seconds 必须是 1-6 个数字的列表（如 30,60,90）")
-        nums: list[int | float] = []
-        for item in raw:
-            v = _opt_float(item)
-            if v is None or v <= 0 or v > 3600:
-                raise ValueError("followup_backoff_seconds 每项必须在 (0, 3600] 秒之间")
-            nums.append(int(v) if float(v).is_integer() else round(v, 2))
+        rv = payload["followup_backoff_seconds"]
+        if isinstance(rv, str):
+            rv = [x for x in re.split(r"[,，\s]+", rv.strip()) if x]
+        nums = [int(float(x)) for x in rv]
+        if not nums or len(nums) > 6 or any(x <= 0 for x in nums):
+            raise ValueError("followup_backoff_seconds 必须是 1-6 个正数")
         allowed["followup_backoff_seconds"] = nums
-    if "followup_judge_provider_id" in payload:
-        pid = str(payload["followup_judge_provider_id"] or "").strip()
-        if pid:
-            known = list(chat_provider_ids or [])
-            if known and pid not in known:
-                raise ValueError(f"followup_judge_provider_id 不是可用的聊天模型 Provider: {pid}")
-            if not re.fullmatch(r"[A-Za-z0-9_./:\-]{1,120}", pid):
-                raise ValueError("followup_judge_provider_id 含非法字符")
-        allowed["followup_judge_provider_id"] = pid
-
     if not allowed:
         raise ValueError("没有可保存的配置项（仅支持白名单字段）")
     return allowed
@@ -955,10 +913,12 @@ def build_overview(
             "override_margin": _opt_float(_config_value(config_getter, "candidate_pool_override_margin", 0.5)) or 0.0,
         },
         "local_gate": build_local_gate_info(local_gate_status_getter),
+        "planner": {"provider_id": _as_text(_config_value(config_getter, "judge_provider_id", "") or _config_value(config_getter, "followup_judge_provider_id", "")), "context_items": _opt_int(_config_value(config_getter, "planner_context_items", 14)) or 14},
         "followup": build_followup_info(config_getter, followup_snapshot_getter, now=current),
         "judge": {
-            "decision_backend": _as_text(_config_value(config_getter, "decision_backend", "auto")),
-            "decision_provider_id": _as_text(_config_value(config_getter, "decision_provider_id", "")),
+            "decision_backend": "llm_planner",
+            "judge_provider_id": _as_text(_config_value(config_getter, "judge_provider_id", "") or _config_value(config_getter, "followup_judge_provider_id", "")),
+            "judge_timeout_seconds": _opt_float(_config_value(config_getter, "judge_timeout_seconds", 20.0)) or 20.0,
             "question_count": q_count,
         },
         "chat_providers": _json_safe(chat_providers),
@@ -1266,12 +1226,8 @@ def register_web_apis(
         body = await _request_body()
         if not callable(decision_setter):
             return _respond({"ok": False, "error": "判断模型配置接口未启用"})
-        payload = {
-            "backend": normalize_decision_backend(body.get("backend")),
-            "provider_id": _as_text(body.get("provider_id"), "").strip(),
-        }
         try:
-            result = decision_setter(payload)
+            result = decision_setter(body)
             if inspect.isawaitable(result):
                 result = await result
         except Exception as exc:  # noqa: BLE001
@@ -1348,12 +1304,6 @@ def register_web_apis(
             webui_decision,
             ["GET", "POST"],
             "关注门控 WebUI：判断模型状态与保存",
-        ),
-        (
-            "webui/decision-test",
-            webui_decision_test,
-            ["POST"],
-            "关注门控 WebUI：判断模型连通性测试",
         ),
         ("webui/overview", webui_overview, ["GET"], "关注门控 WebUI：新版模块总览与漏斗"),
         ("webui/settings", webui_settings, ["POST"], "关注门控 WebUI：模块参数白名单保存"),
