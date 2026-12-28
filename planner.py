@@ -146,7 +146,9 @@ def format_planner_lines(
         name = str(item.get("sender_name") or item.get("sender_id") or "?")
         pres = item.get("presence") if isinstance(item.get("presence"), dict) else {}
         tags = ""
-        if item.get("is_other_bot") or item.get("is_bot"):
+        if item.get("is_self"):
+            tags = "(我)"
+        elif item.get("is_other_bot") or item.get("is_bot"):
             tags += "[Bot]"
         at_me = bool(item.get("is_self")) or (bool(sq) and f"[At:{sq}]" in content)
         at_me = at_me or bool(pres.get("at_bot")) or bool(pres.get("quoted_bot"))

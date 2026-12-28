@@ -133,7 +133,7 @@ class _HabitatBridge:
 
 
 PLUGIN_NAME = "astrbot_plugin_attention_gate"
-VERSION = "0.15.1"
+VERSION = "0.15.2"
 LOG = f"[{PLUGIN_NAME}]"
 
 TRIGGER_QUOTE_EXTRA = "attention_quote_target"
@@ -1317,35 +1317,34 @@ class AttentionGatePlugin(Star):
         return mgr
 
     def _lookup_followup_trigger_info(
-        self, state: dict[str, Any], bot_text: str
+        self, state: dict[str, Any], bot_text: str, target_message_id: str = ""
     ) -> dict[str, Any]:
-        """从会话缓冲找触发本条回复的源消息（优先近期 @/引用本机器人的群消息）。"""
+        """精确定位触发本条回复的源消息（优先目标 ID），并附上源消息前后的群聊上下文。"""
 
         try:
-            buf = list(state.get("buffer") or [])
-            non_self = [
-                b for b in buf
-                if not b.get("is_self")
-                and str(b.get("content") or "").strip()
-                and str(b.get("content") or "") != bot_text
-            ]
+            buf = [b for b in list(state.get("buffer") or []) if isinstance(b, dict) and str(b.get("content") or "").strip()]
+            non_self = [b for b in buf if not b.get("is_self") and str(b.get("content") or "") != bot_text]
             if not non_self:
                 return {}
-            now = time.time()
-            recent = [b for b in non_self if now - _as_float(b.get('ts'), 0) < 180]
-            pool_c = recent or non_self
-            chosen = pool_c[-1]
-            for b in reversed(pool_c):
-                pres = b.get("presence") or {}
-                if pres.get("at_bot") or pres.get("quoted_bot"):
-                    chosen = b
-                    break
+            chosen: dict[str, Any] | None = None
+            if target_message_id:
+                for b in reversed(non_self):
+                    if str(b.get("message_id") or "") == str(target_message_id):
+                        chosen = b
+                        break
+            if chosen is None:
+                chosen = non_self[-1]
+            chosen_idx = next((i for i, b in enumerate(buf) if b is chosen), -1)
+            ctx_slice = buf[max(0, chosen_idx - 4) : chosen_idx + 1] if chosen_idx >= 0 else [chosen]
+            self_qq = str(getattr(self, "_last_self_id", "") or "")
+            ctx_lines = planner_mod.format_planner_lines(ctx_slice, self_qq=self_qq, max_items=6)
             ts = _as_float(chosen.get("ts"), 0.0)
             t_str = time.strftime("%H:%M:%S", time.localtime(ts)) if ts else ""
             return {
-                "sender": str(chosen.get("sender_name") or ""),
+                "sender": str(chosen.get("sender_name") or chosen.get("sender_id") or "群友"),
                 "content": str(chosen.get("content") or "")[:400],
                 "time_str": t_str,
+                "context_lines": ctx_lines,
             }
         except Exception:  # noqa: BLE001
             return {}
@@ -1466,6 +1465,7 @@ class AttentionGatePlugin(Star):
                 bot_time_str=bt_time_str, trigger_sender=str(ti.get("sender") or ""),
                 trigger_time_str=str(ti.get("time_str") or ""), trigger_content=str(ti.get("content") or ""),
                 background_text=background_text, self_qq=self_qq,
+                trigger_context=str(ti.get("context_lines") or ""),
             )
         except Exception as exc:
             logger.warning("%s 续聊判词输入构造异常: %s", LOG, exc)
@@ -1529,6 +1529,18 @@ class AttentionGatePlugin(Star):
             raise RuntimeError(f"找不到平台适配器: {session.platform_id}")
 
         target_record = target_record or {}
+        try:
+            buf = list(self._state(group_id).get("buffer") or [])
+            self_qq = str(getattr(self, "_last_self_id", "") or "")
+            live_ctx = planner_mod.format_planner_lines(buf, self_qq=self_qq, max_items=12, max_chars=2600)
+            if live_ctx:
+                prompt = (
+                    "（下面附当前最新群聊现场供核对说话对象；其中 (我) 是你刚说的话）\n"
+                    + live_ctx
+                    + "\n\n" + str(prompt or "")
+                )
+        except Exception:  # noqa: BLE001
+            pass
         event = AgentWakeupEvent(
             context=self.context,
             session=session,
@@ -1569,10 +1581,12 @@ class AttentionGatePlugin(Star):
                 },
             )
         if mode == "auto" and target_record:
-            hint = self._auto_mention_hint(
-                self._state(group_id), target_record, group_id
+            who = str(target_record.get("sender_name") or target_record.get("sender_id") or "对方")
+            hint = (
+                f"（形式提示：若确认要接「{who}」的话且隔了几句插话，可在正文最前面写 [quote] 引用那条；"
+                "离得近、没插话就直接自然说，不必强行 [at]；不确定对方是不是在跟你说话就调用 keep_silent。）"
             )
-            full_text = event.message_str + "\n" + hint
+            full_text = str(event.message_str or "") + "\n" + hint
             event.message_str = full_text
             event.message_obj.message_str = full_text
             if event.message_obj.message and isinstance(
@@ -3105,7 +3119,9 @@ class AttentionGatePlugin(Star):
         )
         trig_info = None
         if not fu_token:
-            trig_info = self._lookup_followup_trigger_info(state, text)
+            trig_info = self._lookup_followup_trigger_info(
+                state, text, target_message_id=str(event.get_extra(TRIGGER_TARGET_EXTRA) or "")
+            )
         self._followup_manager().on_bot_sent(
             group_id,
             text,

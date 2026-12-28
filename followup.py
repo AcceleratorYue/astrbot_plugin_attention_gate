@@ -288,6 +288,7 @@ def build_judge_prompts(
     trigger_sender: str = "",
     trigger_time_str: str = "",
     trigger_content: str = "",
+    trigger_context: str = "",
     background_text: str = "",
     self_qq: str = "",
 ) -> tuple[str, str]:
@@ -307,7 +308,7 @@ def build_judge_prompts(
         + (
             "流程是两段式：你判 true 只是【放行给第 2 段主模型】去生成回复——第 2 段能看上下文图片、读完整语境，"
         "觉得没必要时会自己调用 keep_silent 保持沉默；你判 false 则是直接拦截、不打扰大家。\n"
-        "因此你的职责是【拦掉明确不该接的】，而不是替第 2 段做最终发言决定。\n"
+        "因此你的职责是【拦掉明确不该接的】，核心先审『说话对象归属』：宁可在守门处拦下归属不明的消息，也不要放给主模型去猜。\n"
         "\n"
         "【判 false（满足任一即拦截）】\n"
         "1. 别人正在互相聊 / 发话者未讲完自己的话：新消息主要在互相引用、互相 @ 别人或彼此接梗；"
@@ -327,17 +328,21 @@ def build_judge_prompts(
         "   - [Bot] 的图与捧场从严：标了 [Bot] 的其它 Bot 发来的图片、捧场感叹、同义翻梗，不适用真人的宽松看图放行——"
         "除非图片或内容有明确针对本机器人的新观点/真问题，否则判 false。\n"
         "\n"
+        "5. 悬空短句质疑与归属混淆（重点拦截）：\n"
+        "   - 对没有 [At] 也没有 [引用] 的超短质疑/反问/感叹（如「假的吧」「真的假的」「不会吧」「扯吧」「吹吧」「大师」等），"
+        "如果在你上句之前不远就有其它 Bot 或群友抛出过更劲爆的原始论断/话题（见【前情】或上下文），说话人更可能是在回应那条更早的原话，"
+        "而不是专门来质疑你顺口接的梗——此时归属不明确，判 false。不要因为『可能也在质疑你的说法』就放 true。\n"
         "【判 true（放行给第 2 段主模型自行决定发话或 keep_silent）】\n"
         "不强制要求 @ 或引用本机器人：即使没有 @ 或引用，只要内容、语气或【图片N】明显是在接机器人的话或话题就可以判 true。\n"
-        "1. 回应机器人的真实观点/调侃：针对机器人的话给出不同意见、明确区分、新论据，或直接对机器人的结论做调侃反驳——"
+        "1. 明确回应机器人的真实观点/调侃：必须能确认对方针对的是【机器人刚才说的话】本身给出不同意见或调侃反驳（归属模糊的不算）——"
         "（注意区分：对机器人观点本身的反驳/调侃可接；只对措辞口气/道理做赏析点评、换词附和的才叫元评论）。\n"
         "2. 顺机器人的梗开玩笑或互动（不是附和复述）：真人调侃本机器人、引用本机器人的话接着打趣、跟机器人玩互动动作——"
-        "即便“可接可沉默”，也判 true 放行交第 2 段决定。\n"
+        "必须有明确接机器人的依据才判 true；仅凭时间紧随、内容沾边但归属模糊的不算。\n"
         "3. 看图确认相关的真人图片/表情包：你已能看到附带的【图片N】原图——若图片内容本身确实在回应上句、接梗、"
         "提供上句问题的答案或图里有新信息，且不是绑定别人的无关内容，判 true 放行让第 2 段结合图判断。\n"
         "4. 涉及本机器人的问题或开放有趣的问题：问题直接涉及本机器人（如问“这是新猫吗”），或是开放有趣、能让人想答的问题（如开放选择题）。\n"
         "\n"
-        "输入标记说明：行内“上句后+Xs”是该消息距机器人上句发出的秒数；"
+        "输入标记说明：行内“上句后+Xs”是该消息距【你刚才说的话】发出的秒数（若出现负数表示该消息早于你上句发出，是别人先前说的，绝不能当成回应你上句的话）；"
         "[回我] 表示明确 @ 或引用了本机器人，[回别人] 表示明确引用或 @ 的是别的 QQ 号（别的群友或别的 Bot），"
         "看到 [回别人] 就不要把它当成对本机器人的回应！"
         "[Bot] 标签只表示『说话者本人是其它 AI 机器人账号』，不代表它在回复你！"
@@ -356,9 +361,12 @@ def build_judge_prompts(
     parts = []
     if trigger_content.strip():
         t_line = f"（{trigger_time_str}）" if trigger_time_str else ""
-        parts.append(
-            f"【前情：哪句话触发了你那句回复】\n群友「{trigger_sender}」{t_line}说：\n{str(trigger_content)[:400]}"
+        trig_block = (
+            f"【前情：哪句话触发了你那句回复】\n「{trigger_sender}」{t_line}说：\n{str(trigger_content)[:400]}"
         )
+        if str(trigger_context or "").strip():
+            trig_block += f"\n\n（这句话前后的群聊现场）\n{str(trigger_context)[:1500]}"
+        parts.append(trig_block)
     _id_tail = f"，本机 QQ：{self_qq}" if str(self_qq or "").strip() else ""
     if bot_time_str:
         bt_head = f"【你刚才说的话（{bot_time_str}{_id_tail}）】"
@@ -476,33 +484,41 @@ def build_followup_reply_prompt(
     bot_text: str,
     batch_text: str,
     reason: str = "",
+    *,
+    trigger_sender: str = "",
+    trigger_content: str = "",
+    live_context_text: str = "",
 ) -> str:
-    """第 2 段（原生 pipeline 回复）的触发 prompt。"""
+    """第 2 段（Replyer 主模型）触发 prompt：中性陈述事实并附实时上下文，绝不预设『群友在接你』。"""
 
-    prompt = (
-        "【群聊续聊：群友在接你刚才的话】\n"
-        f"你刚才在群里说：「{str(bot_text or '')[:600]}」\n\n"
-        "随后一段时间里，群里出现了这些新消息：\n"
-        f"{batch_text}\n\n"
-        "这批消息里要是有接着你刚才的话往下聊的，看看哪句让你真想接：有的话就顺着那一句自然往下说，"
-        "不用把每个人的话头都回一遍，也不用把你刚说过的意思换几个词再总结一遍。"
+    parts = ["【群聊近况观察：判断是否有必要接话】"]
+    if live_context_text.strip():
+        parts.append(
+            "近期真实群聊记录（旧→新，标 (我) 的是你自己说的，标 [Bot] 的是其它机器人，[回我] 表示明确 @ 或引用了你）：\n"
+            + live_context_text.strip()
+        )
+    parts.append(f"你刚才在群里说：「{str(bot_text or '')[:600]}」")
+    if trigger_sender or trigger_content:
+        parts.append(
+            f"（补充说明：你上面那句话当时是在接「{trigger_sender or '群友'}」说的「{str(trigger_content or '')[:200]}」，"
+            "但后续新消息未必还在聊这个话题。）"
+        )
+    parts.append(
+        "在你上句话之后，群里陆续出现了以下新消息（它们未必是在接你，也可能是在接别人更早之前说的原话）：\n"
+        f"{batch_text}"
     )
-    reason = reason.strip()
-    if reason:
-        prompt += f"\n（接话线索：{reason[:120]}）"
-    prompt += (
-        "\n看清每句话是谁在说、在回谁（注意 [引用...] 和 [At:...] 标记）；"
-        "不要输出解释过程，也不用把没接的话头都补上。"
-        "如果你看完觉得接不上、没什么真想说的，或者只是在互相客套捧场，调用 keep_silent。"
+    parts.append(
+        "请先对照上面的前后语境判断这些话到底在回应谁："
+        "如果里面有话确实是在接着你刚才的话往下聊、且你有自然想说的内容，可以顺着自然接一句"
+        "（不用把每个人的话头都回一遍，也不要把刚说过的意思换几个词再总结一遍）。\n"
+        "特别注意：如果某句其实是在回应前面别的群友或别的 Bot（比如 Bot 刚才插了一句别人的话题，随后有人接了原来的话题），"
+        "或者只是捧场客套、没有新内容，请直接调用 keep_silent 保持沉默，不要为了续聊硬插进去。"
     )
     if "[Bot]" in batch_text:
-        prompt += (
-            "\n（这批消息里带 [Bot] 标签的是其他机器人。跟 Bot 互相客套捧场容易来回刷个没完，"
-            "除非哪句真勾起了你的兴致，否则不用凑过去接，调用 keep_silent 就好。）"
+        parts.append(
+            "（新消息里带 [Bot] 标签的是其它机器人。跟 Bot 互相客套捧场容易来回刷个没完，除非确有兴致，否则调用 keep_silent。）"
         )
-    return prompt
-
-
+    return "\n\n".join(parts)
 class FollowUpManager:
     """按群管理退避窗口会话；与宿主解耦，便于离线单测。"""
 
@@ -760,6 +776,7 @@ class FollowUpManager:
         cur = self._sessions.get(group_id)
         if cur is not None and cur.get("active") and cur.get("pending") is not None:
             cur["bot_text"] = text[:1000]
+            cur["bot_ts"] = ts or now
             cur["last_fu_text"] = text[:1000]
             self._emit(group_id, {"event": "followup_late_sent_while_busy", "depth": next_depth})
             return
@@ -1040,7 +1057,11 @@ class FollowUpManager:
                     if not kept:
                         continue
                     prompt = build_followup_reply_prompt(
-                        bot_text, batch_text, str(decision.get("reason") or "")
+                        bot_text,
+                        batch_text,
+                        str(decision.get("reason") or ""),
+                        trigger_sender=str((s.get("trigger_info") or {}).get("sender") or ""),
+                        trigger_content=str((s.get("trigger_info") or {}).get("content") or ""),
                     )
                     target_record = select_followup_target(
                         kept,
@@ -1110,9 +1131,23 @@ class FollowUpManager:
                     if sent_ok:
                         s["chain_depth"] = next_depth
                         s["bot_text"] = str(s.get("last_fu_text") or bot_text)
+                        s["bot_ts"] = _as_float(s.get("last_fu_ts"), 0.0) or self._now()
                         s["last_fu_text"] = ""
-                        s["bg_msgs"] = []
-                        s["trigger_info"] = {}
+                        # 关键时序修正：Bot 生成并发出这句话期间已经到场的消息（早于或同时于 Bot 发声），
+                        # 不可能是在回应 Bot 刚说的这句话——全部转入 bg_msgs 供理解指代，清空待判 buffer，
+                        # 让下一轮待判 batch 只包含 Bot 说完这句话之后新到的消息。
+                        carried = list(s.get("buffer") or [])
+                        s["buffer"] = []
+                        s["bg_msgs"] = (list(s.get("bg_msgs") or []) + carried[-20:])[-24:]
+                        # 记录这句续聊是在接谁的话（保留归属链，下一轮判词不会把这句当成悬空发言）
+                        ti_sender = str((target_record or {}).get("sender_name") or "")
+                        ti_content = str((target_record or {}).get("content") or "")
+                        s["trigger_info"] = {
+                            "sender": ti_sender,
+                            "content": ti_content[:400],
+                            "time_str": time.strftime("%H:%M:%S", time.localtime(s["bot_ts"])),
+                            "context_lines": "",
+                        }
                         self.stats["followup_sent"] += 1
                         self._emit(
                             group_id,
