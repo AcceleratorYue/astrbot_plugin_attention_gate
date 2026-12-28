@@ -188,7 +188,7 @@ except ImportError:  # 兼容测试直接 import main 的场景
 decide_answers = decide_legacy
 
 PLUGIN_NAME = "astrbot_plugin_attention_gate"
-VERSION = "0.14.12"
+VERSION = "0.14.13"
 LOG = f"[{PLUGIN_NAME}]"
 
 DEFAULT_JEV_URL = "https://api.typesafe.ai/v1"
@@ -3235,7 +3235,7 @@ class AttentionGatePlugin(Star):
             "先看清这句话是谁对谁说的，再按你自己真实的反应开口；"
             "日常闲聊接话不用回应目标的全部意思，也不用站在旁边点评这段话本身，"
             "只接你自己真有兴趣、跟你有关系、或者让你想起了自己那点事的那一点。"
-            "如果对方明确要求你解释、分析、总结或办事，就照常完整回应。"
+            "如果对方只是提出要求，接不接仍看你与对方的交情和自己的意愿，不必因为是请求就照办。"
             "如果看完觉得只是不关己的场面话、跟你没什么关系、上下文不足或没有表达欲，调用 keep_silent。\n"
         )
         if self._use_target_only_prompt():
@@ -3278,7 +3278,7 @@ class AttentionGatePlugin(Star):
         sender_id = str(target.get("sender_id") or "").strip()
         who = sender_name or sender_id or "对方"
         parts = [
-            "形式说明：本轮是主动回复。你要回的是 ",
+            "形式说明：本轮是主动回复候选（接不接由你结合心情与对方态度判断）。候选目标是 ",
             f"「{who}」",
         ]
         if sender_id and sender_id != sender_name:
