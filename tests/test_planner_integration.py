@@ -199,3 +199,54 @@ class PlannerPipelineTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GuardOnNewPrecheckTests(unittest.TestCase):
+    def _run_precheck(self, *, policy: str = "guard_on_new", new_msgs: list[str] | None = None, chain_plain: str = "刚刚那句挺有意思的") -> tuple[dict, list]:
+        from send_gate import evaluate_precheck
+        from send_gate.precheck import ACTION_DROP
+
+        after_texts = new_msgs or []
+        outcome = evaluate_precheck(
+            target_message_id="m1",
+            completion_text=chain_plain,
+            quote_target_id="m1",
+            policies={"new_message": policy},
+            new_message_count=len(after_texts),
+            new_messages_text=" | ".join(after_texts),
+        )
+        # simulate main.py event.chain handling
+        from astrbot.api.message_components import Reply, Plain as P
+        chain = [Reply(id="m1"), P(chain_plain)]
+        if outcome["action"] == ACTION_DROP:
+            return outcome, []
+        if outcome["action"] == "strip_quote":
+            return outcome, [c for c in chain if not (isinstance(c, Reply) and str(getattr(c, "id", "")) == "m1")]
+        return outcome, chain
+
+    def test_guard_on_new_keeps_normal_natural_addition_with_quote(self) -> None:
+        o, chain = self._run_precheck(new_msgs=["嗯嗯"])
+        self.assertEqual(o["action"], "keep")
+        self.assertEqual(len(chain), 2, "normal small addition keeps natural quote")
+
+    def test_guard_on_new_drops_when_target_says_forget_it_or_goodnight(self) -> None:
+        for closing in ("算了，不说了", "没事了哈哈", "晚安各位"):
+            o, chain = self._run_precheck(new_msgs=[closing])
+            self.assertEqual(o["action"], "drop")
+            self.assertEqual(chain, [], f"closing message '{closing}' must cancel late reply")
+
+    def test_guard_on_new_strips_stale_quote_when_many_new_messages_arrived(self) -> None:
+        o, chain = self._run_precheck(new_msgs=["新话题A", "新话题B", "新话题C"])
+        self.assertEqual(o["action"], "strip_quote")
+        self.assertTrue(all(not hasattr(c, "id") or getattr(c, "id", None) != "m1" for c in chain))
+        self.assertEqual(len(chain), 1)
+
+    def test_planner_prompt_contains_incomplete_turn_rule(self) -> None:
+        import planner as pm
+        sp = pm.build_planner_system_prompt(persona="测试", bot_names=["Bot"])
+        self.assertIn("话还没说完", sp)
+
+    def test_schema_defaults_8s_debounce_and_guard_on_new(self) -> None:
+        sc = json.loads((ROOT / "_conf_schema.json").read_text(encoding="utf-8-sig"))
+        self.assertEqual(sc["send_gate_min_wait_seconds"]["default"], 8)
+        self.assertEqual(sc["precheck_new_message_policy"]["default"], "guard_on_new")

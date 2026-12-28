@@ -28,10 +28,11 @@ DEFAULT_POLICIES: dict[str, str] = {
     "recall": "reaction_allowed",  # reaction_allowed / drop / keep
     "answered": "allow_if_value",  # allow_if_value / drop
     "closed": "drop",  # drop / keep
-    "new_message": "revalidate",  # revalidate / keep
+    "new_message": "guard_on_new",  # guard_on_new / revalidate / keep
 }
 
 _PLAIN_RE = re.compile(r"\s+")
+_TOPIC_SHIFT_RE = re.compile(r"(算了[吧啦嘛呢]?|没事了|不用(了|回|管)|不问了|当我没说|换个话题|不说这个|不聊了|先睡了|晚安)")
 
 
 def _as_float(value: Any, default: float = 0.0) -> float:
@@ -54,6 +55,7 @@ def evaluate_precheck(
     closed: bool = False,
     answer_texts: list[str] | None = None,
     new_message_count: int = 0,
+    new_messages_text: str = "",
     duplicate_target: bool = False,
     policies: dict[str, str] | None = None,
     revalidate_threshold: float = 0.62,
@@ -140,8 +142,23 @@ def evaluate_precheck(
 
     if new_message_count > 0:
         reasons.append(f"new_messages({new_message_count})")
-        if policy.get("new_message", "revalidate") == "revalidate":
-            # 第一版只记录 revalidate，不额外阻塞；真正的重判走可选 LLM。
+        np = policy.get("new_message", "guard_on_new")
+        if np == "guard_on_new":
+            shifted = bool(new_messages_text and _TOPIC_SHIFT_RE.search(str(new_messages_text)))
+            if shifted:
+                reasons.append("new_message_topic_shift")
+                details["topic_shift"] = True
+                return {"action": ACTION_DROP, "reasons": reasons, "details": details}
+            if int(new_message_count or 0) >= 3 and quote_target_id:
+                reasons.append("strip_stale_quote_many_new_msgs")
+                details["stale_quote"] = True
+                return {
+                    "action": ACTION_STRIP_QUOTE,
+                    "reasons": reasons,
+                    "details": details,
+                }
+            details["guard_on_new"] = "keep_natural"
+        elif np == "revalidate":
             reasons.append("revalidate_recorded")
 
     return {"action": ACTION_KEEP, "reasons": reasons, "details": details}

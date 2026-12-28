@@ -80,8 +80,13 @@ class PrecheckTests(unittest.TestCase):
         outcome = _run(closed=True, policies={"closed": "keep"})
         self.assertEqual(outcome["action"], ACTION_KEEP)
 
-    def test_new_message_is_recorded_not_blocked(self) -> None:
+    def test_new_message_default_guard_keeps_normal_additions(self) -> None:
         outcome = _run(new_message_count=2)
+        self.assertEqual(outcome["action"], ACTION_KEEP)
+        self.assertEqual(outcome["details"].get("guard_on_new"), "keep_natural")
+
+    def test_explicit_revalidate_policy_still_only_records(self) -> None:
+        outcome = _run(new_message_count=2, policies={"new_message": "revalidate"})
         self.assertEqual(outcome["action"], ACTION_KEEP)
         self.assertIn("revalidate_recorded", outcome["reasons"])
 

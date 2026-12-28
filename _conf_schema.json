@@ -380,11 +380,12 @@
     "description": "【回复护栏】生成期间出现新消息时的策略",
     "type": "string",
     "options": [
+      "guard_on_new",
       "revalidate",
       "keep"
     ],
-    "default": "revalidate",
-    "hint": "第一版 revalidate 只记录，不额外阻塞；保留二次重判接口"
+    "default": "guard_on_new",
+    "hint": "guard_on_new（默认）：生成期间对方明确说「算了/没事了/晚安」等收尾转向则取消发送；若新增3条以上消息自动去掉过时引用；revalidate=仅记录；keep=不处理。"
   },
   "precheck_duplicate_threshold": {
     "description": "【回复护栏】重复回答相似度阈值",
@@ -433,8 +434,8 @@
   "send_gate_min_wait_seconds": {
     "description": "【发送门控】真实窗口最短安静等待（秒）",
     "type": "int",
-    "default": 5,
-    "hint": "最后一条消息后至少安静这么久才释放；默认 5 秒，覆盖群聊连发"
+    "default": 8,
+    "hint": "最后一条消息后需安静多少秒才释放给模型（默认 8 秒防抖，避免对方还没说完就回复）。"
   },
   "send_gate_max_wait_seconds": {
     "description": "【发送门控】真实窗口总等待上限（秒）",

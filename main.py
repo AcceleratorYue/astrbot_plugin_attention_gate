@@ -133,7 +133,7 @@ class _HabitatBridge:
 
 
 PLUGIN_NAME = "astrbot_plugin_attention_gate"
-VERSION = "0.15.0"
+VERSION = "0.15.1"
 LOG = f"[{PLUGIN_NAME}]"
 
 TRIGGER_QUOTE_EXTRA = "attention_quote_target"
@@ -2968,6 +2968,7 @@ class AttentionGatePlugin(Star):
             closed=closed,
             answer_texts=answer_texts,
             new_message_count=len(new_after),
+            new_messages_text=" | ".join(str(it.get("content") or "") for it in new_after if not it.get("is_self"))[-1200:],
             duplicate_target=bool(state and target_id in state.get("sent_targets", ())),
             policies={
                 "recall": str(
@@ -2980,7 +2981,7 @@ class AttentionGatePlugin(Star):
                 ),
                 "closed": str(self._cfg("precheck_closed_policy", "drop") or "drop"),
                 "new_message": str(
-                    self._cfg("precheck_new_message_policy", "revalidate")
+                    self._cfg("precheck_new_message_policy", "guard_on_new")
                     or "revalidate"
                 ),
             },
