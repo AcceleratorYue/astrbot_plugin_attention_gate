@@ -186,9 +186,9 @@ class PlannerPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(res["should_reply"])
         self.assertEqual(calls["llm_generate"][0]["chat_provider_id"], "custom/judge")
 
-    def test_schema_has_no_jev_keys_and_75_total_and_de_personalized(self) -> None:
+    def test_schema_has_no_jev_keys_and_72_total_and_de_personalized(self) -> None:
         schema = json.loads((ROOT / "_conf_schema.json").read_text(encoding="utf-8-sig"))
-        self.assertEqual(len(schema), 75)
+        self.assertEqual(len(schema), 72)
         for forbidden in ("model", "jev_provider_url", "judge_questions", "local_gate_mode", "vision_provider_id", "embedding_provider_id", "rerank_provider_id", "api_key"):
             self.assertNotIn(forbidden, schema, f"Jev legacy key still in schema: {forbidden}")
         raw = json.dumps(schema, ensure_ascii=False)
@@ -216,7 +216,8 @@ class GuardOnNewPrecheckTests(unittest.TestCase):
             new_messages_text=" | ".join(after_texts),
         )
         # simulate main.py event.chain handling
-        from astrbot.api.message_components import Reply, Plain as P
+        from astrbot.api.message_components import Plain as P
+        from astrbot.api.message_components import Reply
         chain = [Reply(id="m1"), P(chain_plain)]
         if outcome["action"] == ACTION_DROP:
             return outcome, []

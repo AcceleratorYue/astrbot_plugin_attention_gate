@@ -19,7 +19,6 @@ from astrbot.core.star.star_handler import (  # noqa: E402
     star_handlers_registry,
 )
 
-import main as plugin_main  # noqa: E402  (register hooks)
 from send_gate import SendGateObserver, classify_request  # noqa: E402
 
 
@@ -164,7 +163,7 @@ class SchemaOrderTests(unittest.TestCase):
         ):
             self.assertIn(key, schema)
         self.assertTrue(schema["enable"]["description"].startswith("【基础】"))
-        self.assertTrue(schema["judge_provider_id"]["description"].startswith("【Planner】"))
+        self.assertTrue(schema["judge_provider_id"]["description"].startswith("【判词模型】"))
         self.assertTrue(
             schema["send_gate_enable"]["description"].startswith("【发送门控】")
         )
@@ -294,40 +293,6 @@ class DryRunObserverTests(unittest.TestCase):
         run(observer.observe_waiting(root))
         run(observer.observe_llm(root, req))
         self.assertEqual(calls, ["没说完"])
-
-    def test_revalidate_drop_blocks_release(self):
-        async def revalidate(root_text, full_text, timeout=None):
-            return False
-
-        observer = SendGateObserver(
-            config=FakeConfig(
-                {
-                    "send_gate_enable": True,
-                    "send_gate_enforce": True,
-                    "send_gate_dry_run": False,
-                    "send_gate_enforce_groups": [],
-                    "send_gate_enforce_private": False,
-                    "send_gate_min_wait_seconds": 0,
-                    "send_gate_max_window_seconds": 1,
-                    "send_gate_revalidate_proactive": True,
-                }
-            ),
-            data_dir_getter=lambda: Path(self.tmp.name),
-            logger=FakeLogger(),
-            revalidate_getter=revalidate,
-        )
-        root = FakeEvent(
-            text="原目标",
-            msg_id="p1",
-            extras={"active_reply_triggered": {"x": 1}},
-        )
-        follower = FakeEvent(text="新话题", msg_id="p2")
-        req = SimpleNamespace(prompt="原目标", image_urls=[])
-        run(observer.observe_waiting(root))
-        run(observer.observe_waiting(follower))
-        run(observer.observe_llm(root, req))
-        self.assertTrue(root.stopped)
-        self.assertEqual(req.prompt, "原目标")
 
     def test_group_followups_buffered_before_root_request(self):
         self.config.values.update(

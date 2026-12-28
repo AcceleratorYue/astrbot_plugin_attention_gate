@@ -291,6 +291,8 @@ def build_judge_prompts(
     trigger_context: str = "",
     background_text: str = "",
     self_qq: str = "",
+    persona: str = "",
+    interest_summary: str = "",
 ) -> tuple[str, str]:
     """第 1 段粗筛守门 prompt：拦明确不该接的，灰度放行给第 2 段主模型决定。"""
 
@@ -302,9 +304,21 @@ def build_judge_prompts(
         if str(self_qq or "").strip()
         else ""
     )
+    persona_line = (
+        f"【机器人的人设】\n{str(persona or '').strip()[:900]}\n"
+        if str(persona or "").strip() else ""
+    )
+    int_line = (
+        f"【她的兴趣偏好（引力参考）】\n{str(interest_summary or '').strip()}\n"
+        "续聊源自她刚才说的话：别人明确接她的话头时口味可以宽松些；但如果只是搭一句万能客套（笑死/确实/哈哈），"
+        "或明显在跟别的 Bot 互相起哄，就不用硬凑，判 false。\n\n"
+        if str(interest_summary or "").strip() else ""
+    )
     system_prompt = (
         f"你是群里的机器人「{names}」的续聊【第 1 段粗筛守门员】。\n"
         + id_line
+        + persona_line
+        + int_line
         + (
             "流程是两段式：你判 true 只是【放行给第 2 段主模型】去生成回复——第 2 段能看上下文图片、读完整语境，"
         "觉得没必要时会自己调用 keep_silent 保持沉默；你判 false 则是直接拦截、不打扰大家。\n"

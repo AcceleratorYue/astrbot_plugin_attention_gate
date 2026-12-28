@@ -601,70 +601,7 @@ class SendGateObserver:
                             )
                             self._close_lane(key, lane)
                             return
-                    if (
-                        lane.root_kind == PROACTIVE
-                        and not candidate
-                        and lane.messages
-                        and self._revalidate_getter is not None
-                        and self._bool("send_gate_revalidate_proactive", True)
-                    ):
-                        keep = None
-                        remaining = max(0.0, self._deadline(lane) - time.time())
-                        if remaining > 0:
-                            try:
-                                keep = await asyncio.wait_for(
-                                    self._revalidate_getter(
-                                        lane.root_text,
-                                        self._lane_text(lane),
-                                        remaining,
-                                    ),
-                                    timeout=remaining,
-                                )
-                            except Exception:
-                                keep = None
-                        policy = str(
-                            self._cfg(
-                                "send_gate_revalidate_failure_policy",
-                                "keep_with_guard",
-                            )
-                            or "keep_with_guard"
-                        )
-                        if keep is None and policy == "retry_once_then_drop":
-                            remaining = max(0.0, self._deadline(lane) - time.time())
-                            if remaining > 0:
-                                try:
-                                    keep = await asyncio.wait_for(
-                                        self._revalidate_getter(
-                                            lane.root_text,
-                                            self._lane_text(lane),
-                                            remaining,
-                                        ),
-                                        timeout=remaining,
-                                    )
-                                except Exception:
-                                    keep = None
-                            if keep is None:
-                                policy = "drop"
-                        if keep is False or (keep is None and policy == "drop"):
-                            self._stop_event(event)
-                            self._record(
-                                stage="llm",
-                                action="revalidate_drop",
-                                info=info,
-                                window_count=lane.count,
-                                window_age_ms=max(
-                                    0,
-                                    int((time.time() - lane.first_at) * 1000),
-                                ),
-                                would_wait_ms=waited_ms,
-                                enforce=True,
-                                onnx_score=lane.onnx_score,
-                            )
-                            self._close_lane(key, lane)
-                            return
-                        guard = keep is None and policy == "keep_with_guard"
-                    else:
-                        guard = False
+                    guard = False
                     merged = await self._merge_into_request(req, lane, guard=guard)
                     self._record(
                         stage="llm",

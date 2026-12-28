@@ -133,7 +133,7 @@ class _HabitatBridge:
 
 
 PLUGIN_NAME = "astrbot_plugin_attention_gate"
-VERSION = "0.15.2"
+VERSION = "0.15.3"
 LOG = f"[{PLUGIN_NAME}]"
 
 TRIGGER_QUOTE_EXTRA = "attention_quote_target"
@@ -354,7 +354,6 @@ class AttentionGatePlugin(Star):
                 user_agent=f"astrbot-plugin-attention-gate/{VERSION}",
             ),
             completeness_getter=self._send_gate_completeness,
-            revalidate_getter=self._send_gate_revalidate_proactive,
             active_judge=self._send_gate_active_judge,
             candidate_dropped=self._restore_active_candidate_cooldown,
             mode_getter=self._gate_mode,
@@ -1466,6 +1465,8 @@ class AttentionGatePlugin(Star):
                 trigger_time_str=str(ti.get("time_str") or ""), trigger_content=str(ti.get("content") or ""),
                 background_text=background_text, self_qq=self_qq,
                 trigger_context=str(ti.get("context_lines") or ""),
+                persona=self._persona(),
+                interest_summary=self._planner_interest_profile(group_id),
             )
         except Exception as exc:
             logger.warning("%s 续聊判词输入构造异常: %s", LOG, exc)
@@ -1622,6 +1623,53 @@ class AttentionGatePlugin(Star):
             len(name) >= 2 and name.lower() in lowered for name in self._bot_names()
         )
 
+    def _planner_interest_profile(self, group_id: str = "") -> str:
+        """把兴趣配置整理成 Planner/续聊判词可读的兴趣引力文本（区分偏爱、随缘与被动话题，不做禁区）。"""
+        try:
+            parts: list[str] = []
+            raw_int = self._cfg("interest_groups", [])
+            groups = normalize_interest_groups(raw_int) if isinstance(raw_int, list) else normalize_interests(
+                self._json_cfg("global_interests", DEFAULT_GLOBAL_INTERESTS)
+            )
+            active_like = [g for g in groups if g.get("proactive", True) and _as_float(g.get("weight"), 50) >= 60]
+            passive_int = [g for g in groups if not g.get("proactive", True)]
+            casual = [g for g in groups if g.get("proactive", True) and _as_float(g.get("weight"), 50) < 60]
+            def _fmt(g: dict[str, Any]) -> str:
+                kws = "、".join(str(k) for k in (g.get("keywords") or [])[:5] if k)
+                return f"{g['name']}(权重{int(_as_float(g.get('weight'), 50))}" + (f"：{kws})" if kws else ")")
+            if active_like:
+                parts.append("偏爱主动聊的方向（引力较强，沾边时更愿意开口）：" + "；".join(_fmt(g) for g in active_like))
+            if casual:
+                parts.append("一般/随缘兴趣（引力普通，不排斥但只在内容本身有具体笑点或戳中点时接）：" + "；".join(_fmt(g) for g in casual))
+            if passive_int:
+                parts.append("被动兴趣（不主动挑头，但别人聊到时也能接）：" + "；".join(g["name"] for g in passive_int))
+
+            if group_id:
+                schemes = self._cfg("group_topic_schemes", None)
+                if isinstance(schemes, list):
+                    profiles = normalize_group_schemes(schemes)
+                else:
+                    profiles = self._json_cfg("group_profiles", normalize_group_schemes(DEFAULT_GROUP_TOPIC_SCHEMES))
+                prof = profiles.get(str(group_id)) if isinstance(profiles, dict) else None
+                raw_topics = prof.get("topics") if isinstance(prof, dict) else None
+                if isinstance(raw_topics, list):
+                    t_list = (
+                        [x for x in raw_topics if isinstance(x, dict) and x.get("name")]
+                        if raw_topics and isinstance(raw_topics[0], dict)
+                        else parse_topic_lines(raw_topics)
+                    )
+                else:
+                    t_list = []
+                g_active = [_fmt(t) for t in t_list if t.get("proactive", True)]
+                g_passive = [_fmt(t) for t in t_list if not t.get("proactive", True)]
+                if g_active:
+                    parts.append("本群偏爱的话题（适合主动搭话）：" + "；".join(g_active))
+                if g_passive:
+                    parts.append("本群被动/随缘话题（不要逢话题必凑，只在真有话想说或对方在跟你聊时接）：" + "；".join(g_passive))
+            return "\n".join(parts)
+        except Exception:  # noqa: BLE001
+            return ""
+
     async def _judge(
         self,
         event: AstrMessageEvent,
@@ -1705,6 +1753,7 @@ class AttentionGatePlugin(Star):
             target_text=target_text,
             target_sender=str(target.get("sender_name") or target.get("sender_id") or "群友"),
             has_images=bool(image_urls),
+            interest_block=self._planner_interest_profile(group_id),
         )
 
         t0 = time.monotonic()
@@ -3352,12 +3401,6 @@ class AttentionGatePlugin(Star):
         self, text: str, timeout: float | None = None
     ) -> float | None:
         """发送窗口完整性改由本地 ONNX 节奏模型判断（零模型 API 消耗）；Jev 已移除。"""
-        return None
-
-    async def _send_gate_revalidate_proactive(
-        self, root_text: str, full_text: str, timeout: float | None = None
-    ) -> bool | None:
-        """主动回复补充消息复核改由 precheck_outgoing_result 在回复生成后本地判定（Jev 已移除）。"""
         return None
 
     def drop_buffered_message(self, session_id: str, message_id: str) -> bool:
