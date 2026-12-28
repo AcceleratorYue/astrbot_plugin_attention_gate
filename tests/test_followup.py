@@ -917,14 +917,17 @@ class FollowUpManagerTests(unittest.IsolatedAsyncioTestCase):
         )
         mgr.on_bot_sent("g1", "开场", ts=clock.now(), is_proactive=True, umo="u")
         mgr.on_user_message("g1", _rec("b1", "名单内bot发言", "BotA", "900001"), excluded=False)
-        buf = mgr.session("g1")["buffer"]
-        self.assertEqual(len(buf), 1)
-        self.assertTrue(buf[0]["is_other_bot"])
+        # 新防护规则：名单 Bot 进 bg_msgs 背景区，不进 buffer 待判目标池
+        self.assertEqual(len(mgr.session("g1")["buffer"]), 0)
+        bg = mgr.session("g1")["bg_msgs"]
+        self.assertEqual(len(bg), 1)
+        self.assertTrue(bg[0]["is_other_bot"])
         self.assertEqual(mgr.stats["bot_messages_tagged"], 1)
-        # 名单内 Bot 即便 is_direct=True 也不让位关窗，且消息仍标注进流
+        # 名单内 Bot 即便 is_direct=True 也不让位关窗，且不污染待判目标池
         mgr.on_user_message("g1", _rec("b2", "BotA的消息", "BotA", "900001"), is_direct=True)
         self.assertTrue(mgr.is_active("g1"))
-        self.assertEqual(len(mgr.session("g1")["buffer"]), 2)
+        self.assertEqual(len(mgr.session("g1")["buffer"]), 0)
+        self.assertEqual(len(mgr.session("g1")["bg_msgs"]), 2)
         # 名单内容未被修改
         self.assertEqual(cfg_dict["other_bot_ids"], ["900001"])
         await mgr.shutdown()

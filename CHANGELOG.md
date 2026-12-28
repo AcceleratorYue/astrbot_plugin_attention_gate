@@ -1,3 +1,14 @@
+## 0.16.1 (2026-12-28) — 修复对其它 Bot 发起主动回复/续聊的防护缺口（四层硬拦截）
+
+针对线上反馈「Bot 会对其它 Bot 的消息发起回复」（实证：名单内 Bot `星糖与芙芙(597985915)` 调侃本机后，续聊 Planner 选它为目标回复了「行，那句算我自投罗网」），本次彻底按代码硬规则加固 Bot 防护（**`other_bot_ids` 名单内容一字不改**）：
+
+1. **入站最高优先级拦截名单 Bot（防 AstrBot 原生主线被 Bot 唤醒）**：新增 `guard_other_bot_inbound`（`priority=2147483600`），当 `sender_id` 属于 `other_bot_ids`（门控开启且在生效群范围内）时，仅将内容写入上下文缓冲供理解现场，随后立即 `event.stop_event()`，杜绝名单 Bot 通过 `@`/引用唤醒本机原生 LLM（此前 `if direct:` 排在 `other_bots` 检查之前导致绕过，且本机 `ignore_bot_self_message=False` 不拦其它 Bot）。
+2. **续聊窗口待判目标池物理剔除 Bot**：`followup.py` 的 `on_user_message` 将名单 Bot 消息一律只写入 `bg_msgs` 背景区（供模型理解语境与气氛），**不再进入 `buffer` 待判目标池**；名单 Bot 即便 `is_direct=True`（@ 或引用我们）也不会取消现有续聊窗口，只会被当成背景。
+3. **零 LLM 调用直接判 `no_reply`**：`_run_planner_decision` 对 `target_records` 预先剔除名单 Bot / `is_bot` 标记记录；若窗口批次中**全是名单 Bot** 则**不调 LLM 直接判 `no_reply`**，省开销、不泄密。续聊输出附带现场注意提示（`[Bot]` 只作气氛参考不当聊天对象；同一句话多人复读接龙刷屏判 `no_reply`）。
+4. **投递与回复双保险硬否决**：`_followup_reply` 入口检测到目标属于名单 Bot（或带 `is_other_bot`）直接 `return` 不投递；`_judge` 对 Planner 选中的目标若命中 `other_bot_ids` 强制 `act=False`（reason `planner:bot_target_blocked`）。
+
+测试：新增 `tests/test_bot_protection.py` 5 项专项测试；全量 **301 个测试通过**（退出码 0），ruff 通过。全程离线测试，未调用付费模型 API，未往 QQ 群发送测试消息。
+
 ## 0.16.0 (2026-12-28) — 对标 MaiBot 重构 Planner 决策机制 + 接入跨插件统一回复契约
 
 ### 1. 对标 MaiBot 重构 Planner（不再做第三人称打分裁判）

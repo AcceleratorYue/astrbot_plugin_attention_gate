@@ -697,6 +697,8 @@ class FollowUpManager:
             bool(self.other_bot_ids())
             and str(record.get("sender_id") or "").strip() in self.other_bot_ids()
         )
+        # 机器人防护硬规则：名单内 Bot 的发言即使 @ 或引用本机器人，也绝不触发主线让位、不进待判目标池，
+        # 仅作为上下文背景（bg_msgs）供 Planner 理解现场。
         if is_direct and not in_other_bots:
             if s is not None and s.get("active"):
                 self.stats["cancel_direct_bot"] += 1
@@ -727,10 +729,16 @@ class FollowUpManager:
         }
         if in_other_bots:
             self.stats["bot_messages_tagged"] = int(self.stats.get("bot_messages_tagged", 0)) + 1
-        buf = s.setdefault("buffer", [])
-        buf.append(item)
-        if len(buf) > 80:
-            del buf[: len(buf) - 80]
+            bg = s.setdefault("bg_msgs", [])
+            bg.append(item)
+            if len(bg) > 24:
+                del bg[: len(bg) - 24]
+            self._emit(group_id, {"event": "bot_message_to_bg_only", "gen": s.get("gen")})
+        else:
+            buf = s.setdefault("buffer", [])
+            buf.append(item)
+            if len(buf) > 80:
+                del buf[: len(buf) - 80]
         if umo:
             s["umo"] = umo
         ref = self._ref_event(event)

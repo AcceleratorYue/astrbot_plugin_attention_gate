@@ -135,7 +135,7 @@ class _HabitatBridge:
 
 
 PLUGIN_NAME = "astrbot_plugin_attention_gate"
-VERSION = "0.16.0"
+VERSION = "0.16.1"
 LOG = f"[{PLUGIN_NAME}]"
 
 TRIGGER_QUOTE_EXTRA = "attention_quote_target"
@@ -1499,6 +1499,12 @@ class AttentionGatePlugin(Star):
         target_record: dict[str, Any] | None = None,
     ) -> None:
         """第 2 段：AgentWakeupEvent(source="plugin") 走原生 pipeline 生成并发送续聊。"""
+        _tr = target_record or {}
+        _sid = str(_tr.get("sender_id") or "")
+        _obs = {str(x).strip() for x in (self._cfg("other_bot_ids", []) or [])}
+        if _tr.get("is_other_bot") or (_sid and _sid in _obs):
+            logger.info("%s 续聊投递硬拦截：目标属于名单 Bot（sender=%s），取消投递", LOG, _sid)
+            return
 
         from astrbot.core.platform.agent_wakeup_event import AgentWakeupEvent
         from astrbot.core.platform.message_session import MessageSession
@@ -1543,6 +1549,11 @@ class AttentionGatePlugin(Star):
         event.set_extra(followup_mod.FOLLOWUP_WAKEUP_EXTRA, token)
 
         target_message_id = str(target_record.get("message_id") or "")
+        sender_of_target = str(target_record.get("sender_id") or "")
+        other_bots_set = {str(x).strip() for x in (self._cfg("other_bot_ids", []) or [])}
+        if target_record.get("is_other_bot") or (sender_of_target and sender_of_target in other_bots_set):
+            logger.info("%s 续聊投递硬拦截：目标发送者属于 other_bot_ids 名单 Bot（sender=%s），取消投递", LOG, sender_of_target)
+            return
         trigger_payload = {
             "plugin": PLUGIN_NAME,
             "reason": "followup_reply",
@@ -1730,6 +1741,19 @@ class AttentionGatePlugin(Star):
         )
         budget = max(2.0, float(budget or 20.0))
 
+        other_bots_set = {str(x).strip() for x in (self._cfg("other_bot_ids", []) or [])}
+        clean_targets = [
+            tr for tr in target_records
+            if not tr.get("is_other_bot")
+            and not tr.get("is_bot")
+            and str(tr.get("sender_id") or "").strip() not in other_bots_set
+        ]
+        if not clean_targets and target_records:
+            # 所有目标候选都是名单 Bot：直接判 no_reply 不调用模型，节省开销
+            self._record_plan_action(group_id, "候选全是其它 Bot 的消息，不接", "no_reply", "Bot 防护拦截")
+            return {"action": "no_reply", "should_reply": False, "thought": "候选全是其它 Bot 的消息", "reason": "planner:no_reply(bot_target_blocked)", "engine": "llm_planner", "provider_id": "", "latency_ms": 0, "chosen_message_id": "", "reply_intent": "", "reply_style": "简短表达", "decision": {"action": ACTION_SILENCE, "reason": "planner:no_reply(bot_target_blocked)", "score": 0.0}}
+        target_records = clean_targets or target_records
+
         bot_names = self._bot_names()
         t_ids = {str(r.get("message_id") or "") for r in target_records if r.get("message_id")}
         ctx_text, alias_map, _ = planner_mod.format_planner_numbered_lines(
@@ -1807,6 +1831,18 @@ class AttentionGatePlugin(Star):
         )]
         if hab_mood:
             user_parts.append(f"【你此刻的内生身心状态】\n{hab_mood}")
+        extra_notes: list[str] = []
+        if other_bots_set or any(r.get("is_bot") or r.get("is_other_bot") for r in context_records):
+            extra_notes.append("上下文标 [Bot] 的是其它 AI 机器人。你可以参考它们带来的话题气氛，但**不要把 [Bot] 当成聊天对象去接**——只有真人（未标 [Bot]）说的话才值得主动 reply；如果这批窗口新消息主要是 [Bot] 在接你的话或起哄，直接选 no_reply。")
+        # detect repeated chorus
+        texts_seen = [str(r.get("content") or "").strip() for r in target_records if str(r.get("content") or "").strip()]
+        recent_texts = [str(r.get("content") or "").strip() for r in context_records[-10:]]
+        for t_txt in set(texts_seen):
+            if len(t_txt) >= 6 and recent_texts.count(t_txt) >= 3:
+                extra_notes.append("这批新消息里有多人在排队复读同一句话（接龙刷屏），不要去替大家做总结或接梗凑数，选 no_reply。")
+                break
+        if extra_notes:
+            user_parts.append("【现场注意】\n" + "\n".join(extra_notes))
 
         t0 = time.monotonic()
         try:
@@ -1888,6 +1924,15 @@ class AttentionGatePlugin(Star):
             timeout=timeout,
         )
         act = bool(res.get("action") == "reply" and res.get("chosen_message_id"))
+        if act:
+            ob_ids = {str(x).strip() for x in (self._cfg("other_bot_ids", []) or [])}
+            # 若 Planner 选择的 target 是名单 Bot，或传入的目标本身是名单 Bot，硬否决
+            target_sid = str(target.get("sender_id") or "").strip()
+            chosen_rec = self._find_buffer_record(group_id, str(res.get("chosen_message_id") or ""))
+            chosen_sid = str((chosen_rec or {}).get("sender_id") or "")
+            if target_sid in ob_ids or (chosen_sid and chosen_sid in ob_ids):
+                self._record_plan_action(group_id, "目标是名单 Bot，硬拦截不接", "no_reply", "Bot 防护拦截")
+                return False, "planner:bot_target_blocked", {**res, "action": "no_reply", "chosen_message_id": ""}
         return act, str(res.get("reason") or "planner:no"), res
 
     async def _current_conversation(self, event: AstrMessageEvent):
@@ -2644,6 +2689,37 @@ class AttentionGatePlugin(Star):
             override_reason,
         )
 
+    @filter.platform_adapter_type(filter.PlatformAdapterType.ALL)
+    @filter.event_message_type(filter.EventMessageType.ALL, priority=2147483600)
+    async def guard_other_bot_inbound(self, event: AstrMessageEvent) -> None:
+        """最高优先级机器人消息拦截：阻止 other_bot_ids 名单内的 Bot 发言唤醒本机主线 LLM。"""
+        try:
+            if not self._bool("enable", True) or self._gate_mode() == "off":
+                return
+            if event.is_private_chat():
+                return
+            group_id = str(event.get_group_id() or "")
+            if group_id and not self._group_allowed(group_id):
+                return
+            sender_id = str(event.get_sender_id() or "")
+            other_bots = {str(x).strip() for x in (self._cfg("other_bot_ids", []) or [])}
+            if sender_id and sender_id in other_bots:
+                # 把名单 Bot 的话写进上下文缓冲供理解现场，然后 stop_event 阻断原生唤醒
+                content = str(event.message_str or "").strip()
+                if content:
+                    rec = {
+                        "ts": time.time(), "time": _now_text(), "group_id": group_id,
+                        "message_id": str(getattr(event.message_obj, "message_id", "") or ""),
+                        "sender_id": sender_id, "sender_name": str(event.get_sender_name() or ""),
+                        "content": content[:2000], "reply_to": "", "is_self": False, "is_bot": True,
+                        "presence": self._presence(event, str(event.get_self_id() or "")),
+                    }
+                    self._append_buffer(group_id, rec)
+                event.stop_event()
+        except Exception:
+            pass
+
+
     async def on_group_message(
         self, event: AstrMessageEvent
     ) -> AsyncGenerator[Any, None]:
@@ -2688,6 +2764,17 @@ class AttentionGatePlugin(Star):
         record["presence"] = presence
         direct = self._direct_to_bot(event, self_id)
         other_bots = {str(x) for x in (self._cfg("other_bot_ids", []) or [])}
+        if sender_id in other_bots:
+            # Bot 防护最高优先级：名单内 Bot 发言只写上下文缓冲供理解现场，
+            # 绝不触发主动回复、不进续聊待判目标、不触发 AstrBot 原生主线 LLM。
+            record["is_bot"] = True
+            self._append_buffer(group_id, record)
+            try:
+                event.stop_event()
+            except Exception:
+                pass
+            return
+
         if self._bool("followup_enabled", True):
             mgr = self._followup_manager()
             excluded = sender_id == self_id or sender_id in mgr.ignore_uids()
@@ -2697,17 +2784,12 @@ class AttentionGatePlugin(Star):
                 is_direct=direct,
                 excluded=excluded,
                 at_other=(presence.get("kind") == "at_one"),
-                other_bot=(sender_id in other_bots),
+                other_bot=False,
                 umo=str(getattr(event, "unified_msg_origin", "") or ""),
                 event=event,
             )
         if direct:
-            # 明确对 Bot 说话：仍然进缓冲，正常回复交给 AstrBot 主线。
-            self._append_buffer(group_id, record)
-            return
-
-        if sender_id in other_bots:
-            record["is_bot"] = True
+            # 明确对 Bot 说话：进缓冲并交给 AstrBot 原生主线（含 send_gate 防抖与 precheck）。
             self._append_buffer(group_id, record)
             return
         if self._should_skip_presence(presence):
