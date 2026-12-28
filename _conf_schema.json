@@ -74,6 +74,24 @@
     "default": "群聊助手，语气自然、简洁、友好；先理解上下文，再决定是否参与；不主动刷屏，也不为了参与硬找话说。",
     "hint": "定义角色的性格、说话口癖、会在意的话题与冷场原则；Planner 与续聊判词都会读它来判断像不像这个角色该说的话。"
   },
+  "behavior_style": {
+    "type": "string",
+    "description": "【人格与兴趣】Planner 行动准则（何时参与、何时保持安静）",
+    "default": "会在群里自然地看大家聊天；别人明确在跟我说话、或是聊到我感兴趣且有真实表达欲的话题时自然会想接；如果没有想参与的话题，就安静沉默，不会没话题硬找话题，有自己的节奏。",
+    "hint": "对应 MaiBot 的 behavior_style：只影响 Planner「动不动」的判断，不写台词。留空使用内置默认准则。"
+  },
+  "reply_style": {
+    "type": "string",
+    "description": "【人格与兴趣】Replyer 表达风格（怎么说话）",
+    "default": "",
+    "hint": "对应 MaiBot 的 reply_style：描述平时说话的语气长短风格（留空则由主模型原有人格决定）。"
+  },
+  "group_chat_prompt": {
+    "type": "string",
+    "description": "【人格与兴趣】群聊通用注意力准则",
+    "default": "下面是聊天中的内容，包含文字、图片和表情包等消息。\n回复尽量简短一些，最好一次对一个话题进行回复，但要考虑不同群友发言之间的交互，免得啰嗦或者回复内容太乱。\n根据聊天内容自由发挥，日常不浮夸，不要刻意找话题。\n不用刻意回复其他人发送的表情包。如果有人不理你，就不要强行回复，回复前读空气。\n不要每个人的消息都回复，适当保持沉默看戏，也可以自然顺着正在进行的聊天内容接一句或提出一个问题。",
+    "hint": "对齐 MaiBot 官方 group_chat_prompt 的读空气准则，同时作用于 Planner 与 Replyer 触发提示。"
+  },
   "interest_groups": {
     "description": "【人格与兴趣】全局兴趣引力层（供 Planner 与续聊判词对齐，非话题禁区）",
     "type": "template_list",
@@ -561,5 +579,11 @@
     "type": "bool",
     "default": false,
     "hint": "默认只保存正文哈希与长度；调试时才开启，正文截断到 500 字"
+  },
+  "send_gate_direct_reply_min_wait_seconds": {
+    "type": "float",
+    "description": "【发送门控】被 @/引用时的防抖上限（秒）",
+    "default": 3.5,
+    "hint": "明确 @ 或引用本机器人的直接对话快速响应：最多等该秒数（默认 3.5s），不受普通消息 8 秒安静窗口与 ONNX 延长拖累。"
   }
 }

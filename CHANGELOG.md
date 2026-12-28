@@ -1,3 +1,29 @@
+## 0.16.0 (2026-12-28) — 对标 MaiBot 重构 Planner 决策机制 + 接入跨插件统一回复契约
+
+### 1. 对标 MaiBot 重构 Planner（不再做第三人称打分裁判）
+- **第一人称人格代入**：`你的名字是 X。你的性格 {persona}。你的行为风格是 {behavior_style}` + 对齐 MaiBot 官方 `group_chat_prompt` 的群聊注意力准则 + 自然语言兴趣引力（不再给模型展示机械权重数值）。
+- **三动作空间 `reply` / `no_reply` / `wait`**：模型先输出自然口语的简短心声 `thought`（不再强压成 20 字模板理由），再输出 JSON 动作、`target_message_id`（行内短编号 `m1`…）、`reply_intent`（意图方向不写台词）、`reply_style`（篇幅档位）。
+- **行动记忆 `plan_log`**（对齐 MaiBot `actions_before_now_block`）：每群保留最近 24 条 Planner 思考与执行结果，每次判词回放最近 6 条，避免「失忆式见梗就接」。
+- **目标自主选择**：Planner 可在上下文中选择真正想接的那条消息（而非只能接受候选池塞来的第一条）；`_send_gate_active_judge` 自动把投递目标重绑定到 Planner 选中的消息。
+- **续聊并入统一 Planner 核心**：`_followup_judge` 不再使用独立的「第 1 段粗筛守门员」Prompt，改为直接调 `_run_planner_decision`（`scene_kind="followup"`）；续聊窗口收到 `reply` 投递、`wait` 进入下一档退避、`no_reply` 直接安静结束本轮退避链，消除两套判词标准不一致。
+- **Planner → Replyer 交接官方化**：`_dispatch_prompt` 改为官方 `reply_group` 结构（带 `名字(你)` 的对话流 +「引起了你的注意」+「你的想法」+「本轮回复意图与方向」+ `reply_style` 篇幅风格），保留引用锚定提醒与形式提示，不再塞「接话线索」。
+
+### 2. 与 `inner_habitat` 联动归位
+- 读取 `inner_habitat` 的 `habitat-state` 官方服务（`status()` 只读查询当前 `mood` 心情、`bio_phase` 精力阶段、`reply_desire` 回复欲望），作为「你此刻的内生身心状态」注入 Planner。
+- 配合 `inner_habitat v0.29.0-alpha` 移除其绕开 Planner 的「自主刷群发言」灰测链（该插件现只保留情感/生理状态注入、节律世界维护与做梦整理），星澜在群里的主动发言收归唯一 Planner 闸门管理。
+
+### 3. 统一回复契约（解决 Planner 放行后下游劝沉默、上下文重复叠加）
+- Planner 放行投递时写入 `reply_turn_mode`（`proactive_allowed` / `followup_allowed`）、`reply_target_id`、`reply_turn_intent`、`reply_context_injected=True`。
+- 联动 5 个下游插件按契约协同（详见 `D:\QQbot\docs\回复管线契约与插件联动架构_20261228.md`）。
+
+### 4. 防抖分层（8 秒普通 + 3.5 秒被 @）
+- 普通开放消息保持 `send_gate_min_wait_seconds`（本机 8 秒）安静防抖；
+- 明确 `@` 或引用本机器人的直接对话由 `on_send_gate_waiting` 标记 `_attention_direct_reply_cap`，`send_gate` 对该 lane 采用 `send_gate_direct_reply_min_wait_seconds`（默认 3.5 秒）上限且不触发 ONNX 延长，对齐 MaiBot 被叫时的快速响应。
+
+### 5. 配置、文档与验证
+- 配置新增 4 项（`behavior_style`、`reply_style`、`group_chat_prompt`、`send_gate_direct_reply_min_wait_seconds`），总数 **76 个**；`README.md` 重写为 v0.16.0 架构说明并由 schema 自动生成配置表。
+- 验证：自身全量 296 个离线测试通过、跨插件离线契约集成测试 5 项通过（覆盖契约盖章、Planner 目标重选、3.5s 被 @ 上限、`suanle_bushuo`/`reply_budget` 不劝沉默、`smart_reply_tag` 不追加旧 ID 列表）；经用户授权用真实 `kimi-k3.2-flash` 跑 10 个真实场景回放（结果存于本地 `reports/planner_v0160_真实API回放_10场景.json`）。
+
 ## 0.15.3 (2026-12-28) — 人格兴趣层对齐（引力而非禁区）+ 配置与文档全面整理
 
 ### 1. 人格与兴趣层对齐（解决换 LLM 判词后「逢梗必接的接梗机器」倾向）

@@ -67,6 +67,7 @@ class _Lane:
     jev_score: float | None = None
     jev_checked: bool = False
     root_seen_llm: bool = False
+    direct_cap: bool = False
 
 
 class SendGateObserver:
@@ -304,18 +305,7 @@ class SendGateObserver:
                     action = "merged_stop"
                 else:
                     token = uuid.uuid4().hex
-                    lane = _Lane(
-                        key=key,
-                        first_at=now,
-                        last_at=now,
-                        count=1,
-                        root_message_id=info.message_id,
-                        last_kind=info.kind,
-                        token=token,
-                        root_text=info.text,
-                        root_kind=info.kind,
-                        root_images=self._image_sources(event),
-                    )
+                    lane = _Lane(key=key, first_at=now, last_at=now, count=1, root_message_id=info.message_id, last_kind=info.kind, token=token, root_text=info.text, root_kind=info.kind, root_images=self._image_sources(event), direct_cap=self._direct_cap_flag(event))
                     for item in self._recent_after(key, info.message_id):
                         self._append_follower(lane, item)
                     self._lanes[key] = lane
@@ -355,14 +345,7 @@ class SendGateObserver:
                 lane.last_kind = info.kind
                 action = "would_merge"
             else:
-                lane = _Lane(
-                    key=key,
-                    first_at=now,
-                    last_at=now,
-                    count=1,
-                    root_message_id=info.message_id,
-                    last_kind=info.kind,
-                )
+                lane = _Lane(key=key, first_at=now, last_at=now, count=1, root_message_id=info.message_id, last_kind=info.kind, direct_cap=self._direct_cap_flag(event))
                 self._lanes[key] = lane
                 action = "would_root"
             self._record(
@@ -760,18 +743,7 @@ class SendGateObserver:
             # 有候选标记但没有票据：至少在晚到状态下立即决策，不重等窗口。
             first_at = now - self._int("send_gate_max_window_seconds", 20, 1) - 1
             last_at = first_at
-        lane = _Lane(
-            key=key,
-            first_at=first_at,
-            last_at=last_at,
-            count=1,
-            root_message_id=root_message_id,
-            last_kind=root_kind,
-            token=token,
-            root_text=root_text,
-            root_kind=root_kind,
-            root_images=root_images,
-        )
+        lane = _Lane(key=key, first_at=first_at, last_at=last_at, count=1, root_message_id=root_message_id, last_kind=root_kind, token=token, root_text=root_text, root_kind=root_kind, root_images=root_images, direct_cap=self._direct_cap_flag(event))
         for item in self._recent_after(key, root_message_id):
             self._append_follower(lane, item)
         self._lanes[key] = lane
@@ -824,8 +796,17 @@ class SendGateObserver:
             deadline = min(deadline, lane.first_at + max_wait)
         return deadline
 
+    @staticmethod
+    def _direct_cap_flag(event: Any) -> bool:
+        try:
+            return bool(event.get_extra("_attention_direct_reply_cap", False)) if callable(getattr(event, "get_extra", None)) else False
+        except Exception:
+            return False
+
     async def _wait_for_window(self, lane: _Lane) -> int:
         min_wait = self._int("send_gate_min_wait_seconds", 5, 0)
+        direct_cap_flag = bool(getattr(lane, "direct_cap", False))
+        cap_wait_s = max(1.0, float(self._cfg("send_gate_direct_reply_min_wait_seconds", 3.5) or 3.5))
         low_wait = self._int("send_gate_onnx_low_wait_seconds", 6, 0)
         deadline = self._deadline(lane)
         started = time.time()
@@ -834,7 +815,8 @@ class SendGateObserver:
             now = time.time()
             if now >= deadline:
                 break
-            release_at = min(lane.last_at + min_wait, deadline)
+            cur_wait = min(min_wait, cap_wait_s) if direct_cap_flag else min_wait
+            release_at = min(lane.last_at + cur_wait, deadline)
             if now < release_at:
                 await asyncio.sleep(min(0.05, max(0.01, release_at - now)))
                 continue
@@ -853,7 +835,7 @@ class SendGateObserver:
                     low_threshold = float(
                         self._cfg("send_gate_onnx_low_threshold", 0.35)
                     )
-                    if score < low_threshold and low_wait > 0:
+                    if score < low_threshold and low_wait > 0 and not direct_cap_flag:
                         extended = True
                         extra_until = min(
                             lane.last_at + max(min_wait, low_wait), deadline

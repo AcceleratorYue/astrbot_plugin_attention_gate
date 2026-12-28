@@ -1036,7 +1036,7 @@ class FollowUpPluginIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
             async def llm_generate(self, **kwargs):
                 self.llm_calls.append(kwargs)
-                return SimpleNamespace(completion_text='{"should_reply": true, "reason": "接梗"}')
+                return SimpleNamespace(completion_text='{"thought": "接梗", "action": "reply", "reply_intent": "顺势接梗"}')
 
         p.context = FakeContext()
         return p
@@ -1045,7 +1045,7 @@ class FollowUpPluginIntegrationTests(unittest.IsolatedAsyncioTestCase):
         p = self._plugin()
         decision = await p._followup_judge("123", "刚才说的话", [_rec("m1", "接话内容")])
         self.assertTrue(decision["should_reply"])
-        self.assertEqual(decision["reason"], "接梗")
+        self.assertEqual(decision["thought"], "接梗")
         call = p.context.llm_calls[0]
         self.assertEqual(call["chat_provider_id"], "starryapi_glm/glm-5.3-flash")
         self.assertEqual(call["fallback_provider_ids"], [])
@@ -1056,8 +1056,8 @@ class FollowUpPluginIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(rec["reason"].startswith("semantic:"))
         self.assertEqual(rec["action"], "followup_judge")
         self.assertIsInstance(rec.get("time"), str) and self.assertTrue(rec["time"])
-        self.assertIn("接话内容", rec["followup"].get("batch_preview", ""))
-        self.assertIn("刚才说的话", rec["followup"].get("bot_text_preview", ""))
+        self.assertEqual(rec["followup"].get("batch_count"), 1)
+        self.assertEqual(rec["followup"].get("judge_reason"), "接梗")
 
     async def test_plugin_followup_judge_default_falls_back_to_main_chat(self) -> None:
         p = self._plugin({"followup_judge_provider_id": ""})
@@ -1091,7 +1091,7 @@ class FollowUpPluginIntegrationTests(unittest.IsolatedAsyncioTestCase):
         p.context.llm_generate = boom  # type: ignore[assignment]
         d2 = await p._followup_judge("123", "话", [_rec("m", "嗯")])
         self.assertFalse(d2["should_reply"])
-        self.assertTrue(str(p._ledger_records[-1]["reason"]).startswith("judge_error:"))
+        self.assertEqual(p._ledger_records[-1]["reason"], "followup_no_reply")
 
     async def test_plugin_followup_reply_builds_plugin_wakeup_event(self) -> None:
         p = self._plugin({"proactive_reply_mode": "quote"})

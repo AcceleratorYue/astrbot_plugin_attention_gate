@@ -1248,24 +1248,24 @@ class PlannerJudgeTests(unittest.IsolatedAsyncioTestCase):
         return plugin, captured
 
     async def test_planner_yes_returns_act_and_reason(self) -> None:
-        plugin, cap = self._mk_plugin('{"should_reply": true, "reason": "群友抛梗开放可接"}')
+        plugin, cap = self._mk_plugin('{"thought": "群友抛梗开放可接", "action": "reply", "reply_intent": "接梗"}')
         ev = FakeEvent()
         st = plugin._state("123456789")
         st["buffer"].append({"message_id": "0", "sender_name": "甲", "sender_id": "11", "content": "前情一句", "ts": time.time() - 2})
         act, reason, detail = await plugin._judge(ev, "123456789", st, {"message_id": "1", "sender_name": "张三", "sender_id": "10001", "content": "笑死，又来"})
         self.assertTrue(act)
-        self.assertIn("planner:yes", reason)
+        self.assertIn("planner:reply", reason)
         self.assertEqual(detail["engine"], "llm_planner")
         self.assertEqual(cap["chat_provider_id"], "starryapi_kimi/kimi-k3.2-flash")
         self.assertIn("前情一句", cap["prompt"])
         self.assertIsNone(cap["tools"])
 
     async def test_planner_no_returns_false(self) -> None:
-        plugin, _ = self._mk_plugin('{"should_reply": false, "reason": "两人在悼念不宜插嘴"}')
+        plugin, _ = self._mk_plugin('{"thought": "悼念场合不该插嘴", "action": "no_reply"}')
         ev = FakeEvent()
         act, reason, detail = await plugin._judge(ev, "123456789", plugin._state("123456789"), {"message_id": "2", "sender_name": "七七", "sender_id": "22", "content": "可是她不在了"})
         self.assertFalse(act)
-        self.assertIn("悼念", reason)
+        self.assertTrue(reason.startswith("planner:"))
         self.assertEqual(detail["decision"]["action"], "silence")
 
     async def test_planner_exception_fail_silent_no(self) -> None:

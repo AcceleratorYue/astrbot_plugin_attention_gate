@@ -1,208 +1,302 @@
-"""统一 LLM Planner / Judge：主动回复门控与续聊窗口共用的轻量判词模型层。
+"""统一 LLM Planner（对齐 MaiBot Planner / Replyer 机制的 AstrBot 适配实现）。
 
-设计来源：MaiBot Planner / Replyer 解耦思想——由一个职责单一的判词者（Planner）先判
-「该不该回」，判 YES 后才交给回复者（Replyer，主聊天模型）生成正文；Planner 判 NO
-直接丢弃请求，不让 Replyer 背着上下文硬想话头。
-
-- 统一判词模型：配置 `judge_provider_id`（默认 `starryapi_kimi/kimi-k3.2-flash`），
-  主动回复 Planner 与续聊窗口判词共用同一模型、超时与解析器；
-- 多模态：目标附带的图片直接压缩传给判词模型看，不再单独调用视觉预观察模型；
-- 失败策略：超时/网络错误/解析失败一律 fail-silent 判 NO（宁可少说，不误插话）。
+核心设计对齐 MaiBot：
+- 第一人称代入：Planner 是「这个角色本人」在决定下一步动作，而不是第三人称打分裁判；
+- 输入 = 人格 personality + 行动准则 behavior_style + 群聊注意力准则 + 兴趣倾向（自然语言引力）+
+  历史行动与思考记录 plan_log（actions_before_now_block，治失忆接梗）+ 带编号的真实上下文；
+- 动作空间（在 AstrBot 插件管线里映射）：
+  - `reply`：主动说话/接话，附 `reply_intent`（想表达的方向，不写台词）与 `reply_style`（篇幅风格）；
+  - `no_reply`：现在不想说/不该说，保持沉默直到新消息（控制频率）；
+  - `wait`：再看看，稍后再看（续聊窗口中对应「进入下一档退避」，主动候选中视作本轮不接）；
+- 失败一律 fail-silent 按 `no_reply` 处理。
 """
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any, Iterable
 
+# 开源默认无个人服务商绑定
 DEFAULT_JUDGE_PROVIDER_ID = ""
 DEFAULT_JUDGE_TIMEOUT_SECONDS = 20.0
-DEFAULT_PLANNER_CONTEXT_ITEMS = 14
 MAX_PLANNER_IMAGES = 2
+
+# 源自 MaiBot 官方 group_chat_prompt 的群聊注意力准则（通用、无个人信息）
+DEFAULT_GROUP_CHAT_PROMPT = (
+    "下面是聊天中的内容，包含文字、图片和表情包等消息。\n"
+    "回复尽量简短一些，最好一次对一个话题进行回复，但要考虑不同群友发言之间的交互，免得啰嗦或者回复内容太乱。\n"
+    "根据聊天内容自由发挥，日常不浮夸，不要刻意找话题。\n"
+    "不用刻意回复其他人发送的表情包。如果有人不理你，就不要强行回复，回复前读空气。\n"
+    "不要每个人的消息都回复，适当保持沉默看戏，也可以自然顺着正在进行的聊天内容接一句或提出一个问题。"
+)
 
 
 def build_planner_system_prompt(
     *,
-    persona: str,
     bot_names: Iterable[str] = (),
-    self_qq: str = "",
-    other_bot_names: Iterable[str] = (),
+    persona: str,
+    behavior_style: str = "",
+    group_chat_prompt: str = DEFAULT_GROUP_CHAT_PROMPT,
     interest_block: str = "",
+    self_qq: str = "",
+    scene_kind: str = "proactive",  # "proactive" 主动候选 | "followup" 续聊窗口
 ) -> str:
     names = "、".join(str(n) for n in bot_names if str(n)) or "机器人"
-    parts: list[str] = [f"你是群里的 AI「{names}」的【主动回复 Planner（回复前裁判）】。"]
-    if str(self_qq or "").strip():
-        parts.append(
-            f"【本机身份】你的 QQ 号是 {self_qq}（名字叫 {names}）。只有 @ 或引用 QQ {self_qq} 的消息才是直接对你说的。"
+    alias_notice = f"（大家也叫你{'、'.join(str(n) for n in bot_names if str(n))}）" if names != "机器人" else ""
+    bstyle = str(behavior_style or "").strip() or (
+        "会在群里自然地看大家聊天；别人明确在跟我说话、或是聊到我感兴趣且有真实表达欲的话题时自然会想接；"
+        "如果没有想参与的话题，就安静沉默，不会没话题硬找话题，有自己的节奏。"
+    )
+    gcp = str(group_chat_prompt or "").strip() or DEFAULT_GROUP_CHAT_PROMPT
+    int_part = f"\n\n【你的兴趣偏好（口味引力参考，不是话题禁区）】\n{str(interest_block).strip()}" if str(interest_block or "").strip() else ""
+    self_line = f"\n你的 QQ 号是 {self_qq}。只有 @ 或引用 QQ {self_qq}（标 [回我]）的消息才是直接对「你」说的。" if str(self_qq or "").strip() else ""
+    self_id_q = str(self_qq or "").strip()
+
+    lines = [
+        f"你的名字是{names.split('、')[0]}{alias_notice}。你的性格：{str(persona or '').strip()[:1200]}。你的行为风格是：{bstyle}{self_line}",
+        "",
+        "你正在 QQ 群里参与聊天。在当前时刻，你需要结合自己的行为风格、当前群聊局面和下方的可选动作，决定下一步做什么。",
+        "一般来说，你可以：",
+        "- 针对正在聊的内容自然接话、回应别人的调侃或疑问，或者顺着自己的兴趣开启话题（选择 reply）；",
+        "- 也可以单纯保持沉默（选择 no_reply）：当没有适合参与的话题、与你无关、或你刚说过话不想刷屏时，安静看戏完全正常；",
+    ]
+    if scene_kind == "followup":
+        lines.append(
+            "- 你在前几句刚说过话，正在观察群里的后续回应。如果新消息确实在跟你互动、接你的话头，可以选 reply 继续聊；"
+            "如果新消息是在回应别人、跑偏到无关话题或只是捧场客套，可以选 no_reply（结束这条话头）或 wait（再看一会儿下一档再说）。"
         )
-    parts.append(
-        "你的唯一任务：判断在候选目标消息发出后，机器人此刻主动接一句话是否【自然、有趣、符合她的性格口味、不打扰别人】。\n"
-        "你不写回复台词，只输出「该不该回」的裁决——回复者（replyer）很听话，你放行它就会开口，"
-        "所以你的「NO」是真正的闸，「YES」也要选准时机。"
-    )
-    parts.append(f"【机器人的人设】\n{str(persona or '').strip()[:1200]}")
-    if str(interest_block or "").strip():
-        parts.append(f"【她的兴趣偏好（引力参考，不是话题禁区）】\n{str(interest_block).strip()}")
-    ob_list = [str(x) for x in other_bot_names if str(x)]
-    if ob_list:
-        parts.append("已知其他 AI 机器人昵称（只作参考，行内 [Bot] 标签最准）：" + "、".join(ob_list[:8]) + "。")
-    parts.append(
-        "【行内标记说明】\n"
-        "• [Bot]：发言者是其它 AI 机器人账号（不代表它在回你）；\n"
-        "• (我)：这是本机器人自己刚才说过的话；\n"
-        "• [回我]：明确 @ 或引用了本机器人；[回别人]：明确 @ 或引用了别的 QQ 号（群友或其它 Bot）；\n"
-        "• [At:数字] / [引用:数字]：@ 或引用特定 QQ 号。\n\n"
-        "【判 YES（放行）的典型情形】\n"
-        "1. 开放话题或面向群友的话头：抛出问题、求看法、分享有趣见闻/吐槽/美食日常、发起摸鱼/吃饭/游戏等群体互动，"
-        "或面向大家说的玩笑话——只要没被前面别人把梗接烂、且不是一句万能客套就能打发，就可以判 YES。\n"
-        "2. 正在回应机器人：消息明显在接本机器人刚说的话或针对本机器人的互动（即使没有 @），自然顺势回一句很合理——判 YES。\n"
-        "3. 【兴趣引力与活人分寸】__INTEREST_REF__：\n"
-        "   • 偏爱方向（高权重兴趣、本群主动话题、人设原文点）：她更有自己的联想和表达欲，判断时可适当放宽；\n"
-        "   • 普通/随缘/被动方向（包括日常分享、美食、梗图、表情包等）：【不是禁区】！真人网友也会因为一张好笑的梗图、"
-        "一个离谱日常或好吃的图接话——只要内容本身有鲜明的笑点/画面/共鸣点，且你能以『这个角色自己的口吻和反应』接出有意思的一句，就可以判 YES。\n\n"
-        "【判 NO（拦截）的典型情形】\n"
-        "1. 明确的一对一或指挥别的 Bot：\n"
-        "   • 裸 @ 了别的群友且内容是一问一答/私下指令；\n"
-        "   • 两个人在围绕私人话题紧密一来一回，外人插嘴会显得没眼力见；\n"
-        "   • 在给别的 Bot 下命令/发提示词/菜单指令或机械菜单返回。\n"
-        "2. 沉重、敏感或不合时宜的氛围：\n"
-        "   • 群里在争吵对线、阴阳互怼、低俗不适话题、纯复读刷屏；\n"
-        "   • 出现「不在了」「去世」「离开人世」「斯人已逝」等悼念/沉重失落语境时，严禁任何调侃或玩梗插嘴，一律判 NO；\n"
-        "   • 过度露骨或令人不适的伤害/fetish 情节。\n"
-        "3. 看不懂或无接话增量：\n"
-        "   • 纯符号、语气词、纯附和（「哦」「可以」「收到」「？」）；\n"
-        "   • 【话还没说完】如果目标读起来明显是未完的半句或预告后文（如「我跟你说」「就是那个」「等一下」「你先猜」后无下文，或后面紧跟人催「然后呢」「怎么了」），判 NO，不要抢在对方说完前插嘴；\n"
-        "   • 如果目标带图片，结合附图判断：图里梗点明显或很好笑可顺势接一句，则不必因文字少而拦；若图片平淡、重复刷屏或与上下文毫无关联，判 NO。\n"
-        "4. 【反接梗机器 / 反万能捧哏】（防止什么梗都凑一句的接茬机器人感，重点看这条）：\n"
-        "   • 万能客套没增量：如果这条分享只能让你想到一句谁都适用的客套短话（如「哈哈哈确实」「笑死」「太离谱了吧」「好耶」「辛苦啦抱抱」），"
-        "没有属于她自己的具体视角/联想/真实反应——宁可不接，人设原则就是「冷场就让它冷着」，不为了刷存在硬捧；\n"
-        "   • 别人已经把梗说完了：看上下文里目标消息之后的发言——如果已经有群友（尤其是其它标 [Bot] 的机器人）对这个内容接了梗或说了同方向吐槽，"
-        "你再去说一句类似的俏皮话只是做「第 N 个接梗复读机」，判 NO；\n"
-        "   • 纯 Bot 自嗨现场：如果上下文显示该话题下已有多条 [Bot] 在互相接梗/捧场刷屏而看不到真人互动，不要作为新的 Bot 挤进去凑热闹，判 NO。\n"
-        "5. 语义上明显在回某个特定人（即使没带引用/@）：紧接某人上一句具体论断/问题给出的简短回应（例如前面刚有人说「我觉得……」，紧跟一句「假的吧」「不对吧」），"
-        "优先理解成两人对话，除非确定它是在面向全群抛话题，否则判 NO。\n"
-        "6. 拿不准时宁可少说一句：「可回可不回」一律判 false。\n\n"
-        "【输出硬性要求】\n"
-        "只输出一行紧凑 JSON，不要 markdown 代码块、不要任何思考过程或解释文字：\n"
-        '{"should_reply": true或false, "reason": "20字以内的一句话理由"}'
-    )
-    out_txt = "\n\n".join(parts)
-    ref = "结合上方【她的兴趣偏好】" if str(interest_block or "").strip() else "结合上方【机器人的人设】"
-    return out_txt.replace("__INTEREST_REF__", ref)
+    else:
+        lines.append("- 候选目标只是群里刚出现的一段可能值得接的话头，并不是别人点名找你，你完全可以判断它不值得接而选 no_reply。")
+    lines.extend([
+        "",
+        "【群聊注意力准则】",
+        gcp,
+        int_part,
+        "",
+        "【行内标记说明】",
+        "• 标记为「名字(你)」的行是你自己之前说过的话，请注意区分；",
+        "• [Bot]：发言者是其它 AI 机器人账号（不代表它在跟你说话）；",
+        "• [回我]：明确 @ 或引用了你本人；[回别人]：明确 @ 或引用了别的 QQ 号（群友或其它 Bot）；",
+        "• 行首 m1、m2… 是消息短编号（对应方括号里的真实消息ID），你选择动作时在 target_message_id 填编号（如 m3）。",
+        "",
+        f"【可选的 action】（scene={'续聊观察' if scene_kind == 'followup' else '群聊插话判断'}）",
+        "reply",
+        "动作描述：",
+        "1.你可以选择回复明确叫你、@ 或引用你的消息；",
+        "2.你可以自然的顺着正在进行的、你有兴趣且有话想说的聊天内容进行回复，或自然提出一个轻松的问题；",
+        "3.最好一次对一个话题进行回复，免得啰嗦或者回复内容太乱；",
+        "4.不要选择回复你自己发送的消息（行内标「(你)」的）；",
+        "5.不要仅因为别人单独发了一张表情包或很普通的日常图就硬凑一句客套，除非这张图真的戳中你想说的话。",
+        '输出格式：{"thought": "你此刻心里的简短想法（自然口语，30字左右，第一人称）", "action": "reply", "target_message_id": "m3", "reply_intent": "一句话说清你这次想接哪句、想表达什么方向（不写台词）", "reply_style": "简短表达"}',
+        "",
+        "no_reply",
+        "动作描述：",
+        "保持沉默，不回复直到有新消息。控制聊天频率，不要太过频繁的发言。",
+        '{"thought": "你此刻心里的简短想法", "action": "no_reply", "target_message_id": ""}',
+        "",
+        "wait",
+        "动作描述：",
+        "（主要用于续聊观察）暂停一下看看，当前不发言但也不急于关掉话题，等后面新消息再看看。",
+        '{"thought": "你此刻心里的简短想法", "action": "wait", "target_message_id": ""}',
+        "",
+        "**动作选择要求**",
+        "请你根据聊天内容、用户的最新消息和以下行为标准选择合适的动作：",
+        f"{bstyle}",
+        f"{gcp}",
+        "先读一遍聊天上下文和你的兴趣偏好，像真实的你一样判断该不该开口：是有一条话头真的勾起了你的兴趣或跟你有直接关系，还是只是可接可不接的跟风？如果没有特别想说的，大胆选 no_reply。",
+        "只输出简短思考 + 一个 JSON 对象（可放在 ```json 代码块内，也可直接输出 JSON），不要写多条回复台词，不要解释额外内容：",
+        '```json\n{"thought":"简短想法","action":"reply|no_reply|wait","target_message_id":"m几（仅 reply 填）","reply_intent":"回复意图方向（仅 reply 填）","reply_style":"简短表达或正常回复（仅 reply 填）"}\n```',
+    ])
+    _ = self_id_q
+    return "\n".join(lines)
 
 
-def _extract_brace_json(raw: str) -> str | None:
-    text = str(raw or "").strip()
-    fenced = re.search(r"```(?:json)?\s*([\s\S]*?)```", text, re.I)
-    if fenced:
-        text = fenced.group(1).strip()
-    start = text.find("{")
-    end = text.rfind("}")
-    if start != -1 and end > start:
-        return text[start : end + 1]
+def _extract_first_json(text: str) -> dict[str, Any] | None:
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    fenced = re.findall(r"```(?:json)?\s*([\s\S]*?)```", raw, re.I)
+    candidates = list(fenced) + [raw]
+    # non-greedy brace matching per candidate
+    for cand in candidates:
+        cand = cand.strip()
+        # find all balanced braces or first {...}
+        matches = re.findall(r"\{[^{}]*\}", cand, re.S)
+        tries = matches + ([cand[cand.find("{") : cand.rfind("}") + 1]] if cand.find("{") != -1 and cand.rfind("}") > cand.find("{") else [])
+        for t in tries:
+            try:
+                d = json.loads(t)
+            except Exception:  # noqa: BLE001
+                continue
+            if isinstance(d, dict) and ("action" in d or "should_reply" in d):
+                return d
+    # 模型先输出了思考文字再输出纯 JSON 裸对象：抓最后一个含 action 的片段
+    idx = raw.rfind('"action"')
+    if idx != -1:
+        bs = raw.rfind("{", 0, idx)
+        be = raw.find("}", idx)
+        if bs != -1 and be > bs:
+            try:
+                d = json.loads(raw[bs : be + 1])
+                if isinstance(d, dict):
+                    return d
+            except Exception:  # noqa: BLE001
+                pass
     return None
 
 
-def parse_planner_output(text: Any) -> dict[str, Any]:
-    """Parse LLM judge JSON output, tolerating minor model wrappers."""
-    raw = str(text or "").strip()
-    if not raw:
-        return {"should_reply": False, "reason": "empty_response"}
-    candidate = _extract_brace_json(raw) or raw
-    import json
+def parse_planner_action(text: Any) -> dict[str, Any]:
+    """解析统一 Planner 输出为标准化动作字典。解析失败 fail-silent 返回 no_reply。"""
+    d = _extract_first_json(text)
+    if not isinstance(d, dict):
+        # 兼容纯文本 old should_reply 或完全无 JSON 的情况：无 JSON 一律 fail-silent no_reply
+        return {"action": "no_reply", "should_reply": False, "thought": "", "reason": "unparseable_fail_silent", "target_message_id": "", "reply_intent": "", "reply_style": "简短表达"}
 
-    for c in (candidate, raw):
-        try:
-            d = json.loads(c)
-        except Exception:  # noqa: BLE001
-            continue
-        if not isinstance(d, dict):
-            continue
-        val = d.get("should_reply", d.get("reply"))
-        if isinstance(val, str):
-            lv = val.strip().lower()
-            if lv in ("true", "yes", "1"):
-                val = True
-            elif lv in ("false", "no", "0"):
-                val = False
-        if isinstance(val, bool):
-            reason = str(d.get("reason") or "").strip()[:120]
-            return {
-                "should_reply": val,
-                "reason": reason or ("yes" if val else "no"),
-            }
-    return {"should_reply": False, "reason": "unparseable_fail_silent"}
+    thought = str(d.get("thought") or d.get("reason") or "").strip()[:240]
+    act_raw = str(d.get("action") or "").strip().lower()
+    if not act_raw and "should_reply" in d:
+        sr = d.get("should_reply")
+        if isinstance(sr, str):
+            sr = sr.strip().lower() in ("true", "yes", "1")
+        act_raw = "reply" if sr else "no_reply"
+    if act_raw not in ("reply", "no_reply", "wait"):
+        act_raw = "no_reply"
+
+    style = str(d.get("reply_style") or "简短表达").strip()
+    if style not in ("简短表达", "正常回复", "长回复"):
+        style = "简短表达"
+    tmid = str(d.get("target_message_id") or "").strip()
+    intent = str(d.get("reply_intent") or "").strip()[:200]
+    if act_raw != "reply":
+        tmid = ""
+        intent = ""
+        style = "简短表达"
+    return {
+        "action": act_raw,
+        "should_reply": act_raw == "reply",
+        "thought": thought,
+        "reason": thought,
+        "target_message_id": tmid,
+        "reply_intent": intent,
+        "reply_style": style,
+    }
 
 
-def format_planner_lines(
+def format_planner_numbered_lines(
     records: Iterable[dict[str, Any]],
     *,
+    bot_names: Iterable[str] = (),
     self_qq: str = "",
     target_ids: set[str] | None = None,
-    max_items: int = DEFAULT_PLANNER_CONTEXT_ITEMS,
-    max_chars: int = 3600,
-) -> str:
-    """Format buffer records for Planner context with relation tags, excluding target message."""
+    max_items: int = 16,
+    max_chars: int = 3800,
+) -> tuple[str, dict[str, dict[str, Any]], dict[str, str]]:
+    """把消息格式化为带 m1/m2 短编号、名字(你) 和 [Bot]/[回我]/[回别人] 标签的上下文。
 
-    items = [x for x in records if isinstance(x, dict)][-max_items:]
+    返回 (文本, alias->record 映射, message_id->alias 映射)。
+    """
+    names = list(bot_names or [])
+    bot_self_name = names[0] if names else "我"
     sq = str(self_qq or "").strip()
     tids = set(target_ids or ())
+    items = [x for x in records if isinstance(x, dict) and str(x.get("content") or "").strip()][-max_items:]
     out: list[str] = []
+    alias_map: dict[str, dict[str, Any]] = {}
+    mid_alias: dict[str, str] = {}
     total = 0
-    for item in items:
-        mid = str(item.get("message_id") or "")
-        if mid and mid in tids:
-            continue
-        content = str(item.get("content") or "").strip().replace("\n", " ")[:220]
-        if not content:
-            continue
-        name = str(item.get("sender_name") or item.get("sender_id") or "?")
+    for idx, item in enumerate(items, 1):
+        mid = str(item.get("message_id") or f"local{idx}")
+        alias = f"m{idx}"
+        alias_map[alias] = item
+        if mid:
+            mid_alias[mid] = alias
+        is_me = bool(item.get("is_self")) or (bool(sq) and str(item.get("sender_id") or "") == sq)
+        raw_sender = str(item.get("sender_name") or item.get("sender_id") or "?")
+        sender = f"{raw_sender}(你)" if is_me else raw_sender
+        if is_me:
+            sender = f"{bot_self_name}(你)" if bot_self_name not in sender else sender
         pres = item.get("presence") if isinstance(item.get("presence"), dict) else {}
         tags = ""
-        if item.get("is_self"):
-            tags = "(我)"
-        elif item.get("is_other_bot") or item.get("is_bot"):
+        if not is_me and (item.get("is_other_bot") or item.get("is_bot")):
             tags += "[Bot]"
-        at_me = bool(item.get("is_self")) or (bool(sq) and f"[At:{sq}]" in content)
-        at_me = at_me or bool(pres.get("at_bot")) or bool(pres.get("quoted_bot"))
-        other_kind = str(pres.get("kind") or "") in ("at_one", "at_many", "quote_same", "quote_mixed")
-        if at_me and not item.get("is_self"):
+        at_me = bool(pres.get("at_bot")) or bool(pres.get("quoted_bot")) or (bool(sq) and f"[At:{sq}]" in str(item.get("content") or ""))
+        at_other = not at_me and (
+            str(pres.get("kind") or "") in ("at_one", "at_many", "quote_same", "quote_mixed")
+            or bool(item.get("at_other"))
+            or bool(pres.get("quoted_other"))
+        )
+        if not is_me and at_me:
             tags += "[回我]"
-        elif (not at_me) and (other_kind or item.get("at_other")):
+        elif not is_me and at_other:
             tags += "[回别人]"
-        tag_str = f"{tags} " if tags else ""
+        tag_str = f" {tags}" if tags else ""
+        mark = " ★候选" if mid and mid in tids else ""
+        content = str(item.get("content") or "").strip().replace("\n", " ")[:260]
         t = str(item.get("time") or "")
         if len(t) >= 8 and t[-8:].count(":") == 2:
             t = t[-8:][:5]
-        line = f"[{t or '??:??'}] {tag_str}{name}: {content}"
+        line = f"{alias} [{t or '??:??'}]{tag_str}{mark} {sender}: {content}"
         if out and total + len(line) > max_chars:
             break
         out.append(line)
         total += len(line)
-    return "\n".join(out)
+    return "\n".join(out), alias_map, mid_alias
 
 
-def build_planner_prompts(
+# 兼容旧测试直接调用 planner.format_planner_lines（简洁版行格式化）
+def format_planner_lines(records: Iterable[dict[str, Any]], *, self_qq: str = "", target_ids: set[str] | None = None, max_items: int = 14, max_chars: int = 3600) -> str:
+    txt, _, _ = format_planner_numbered_lines(records, self_qq=self_qq, target_ids=target_ids, max_items=max_items, max_chars=max_chars)
+    # legacy tests check "(我)" presence when is_self; convert "(你)" for compatibility in this thin wrapper
+    return txt.replace("(你)", "(我)")
+
+
+def build_plan_log_block(plan_log: Iterable[dict[str, Any]], limit: int = 6) -> str:
+    """把近期 Planner 行动与执行结果拼成 MaiBot 式 actions_before_now_block。"""
+    items = [x for x in (plan_log or []) if isinstance(x, dict)][-max(1, limit):]
+    lines: list[str] = []
+    for rec in items:
+        ts = rec.get("ts")
+        t_str = ""
+        if ts:
+            import datetime as _dt
+            t_str = _dt.datetime.fromtimestamp(float(ts)).strftime("%H:%M:%S")
+        th = str(rec.get("thought") or "").strip()
+        act = str(rec.get("action") or "").strip()
+        outcome = str(rec.get("outcome") or "").strip()
+        line = f"{t_str} {th}".strip()
+        if act:
+            line += f"（当时选了 {act}）"
+        if outcome:
+            line += f" → {outcome}"
+        if line:
+            lines.append(line)
+    return "\n".join(lines)
+
+
+def build_planner_user_prompt(
     *,
-    persona: str,
-    bot_names: Iterable[str],
-    self_qq: str,
-    context_text: str,
-    target_text: str,
-    target_sender: str,
-    has_images: bool = False,
-    planner_extra_hint: str = "",
-    interest_block: str = "",
-) -> tuple[str, str]:
-    names = "、".join(str(n) for n in bot_names if str(n)) or "机器人"
-    sys_prompt = build_planner_system_prompt(persona=persona, bot_names=bot_names, self_qq=self_qq, interest_block=interest_block)
-    parts = []
-    if context_text.strip():
-        parts.append(f"【近期群聊上下文（旧→新，{names} 自己的发言标 (我)）】\n{context_text}")
-    img_note = "\n（已附上该目标消息的图片原图，请直接看图结合上下文判断）" if has_images else ""
-    parts.append(
-        f"【候选目标消息（判断是否主动接这条）】\n发送者：{target_sender}\n内容：{target_text}{img_note}"
-    )
-    if planner_extra_hint:
-        parts.append(f"【补充说明】{planner_extra_hint}")
-    return sys_prompt, "\n\n".join(parts)
+    numbered_context: str,
+    target_summary: str,
+    plan_log_block: str = "",
+    scene_kind: str = "proactive",
+    bot_last_text: str = "",
+) -> str:
+    parts: list[str] = []
+    if plan_log_block:
+        parts.append(f"**你之前的行动与思考记录**\n{plan_log_block}")
+    if scene_kind == "followup" and bot_last_text:
+        parts.append(f"**你刚才在群里说的话**\n「{str(bot_last_text)[:500]}」")
+    if numbered_context.strip():
+        parts.append(f"**当前群聊记录**（标 ★候选 的是当前重点候选，但后面插进来的话也能帮你判断氛围）\n{numbered_context}")
+    if target_summary:
+        label = "**本轮观察到的主要候选**" if scene_kind == "proactive" else "**本次窗口新消息重点**"
+        parts.append(f"{label}\n{target_summary}")
+    parts.append("请结合你的行为风格、兴趣偏好、之前的行动记录和当前聊天局面，选择动作并输出 JSON。")
+    return "\n\n".join(parts)
+
+
+# 兼容旧解析函数签名（返回带 should_reply / reason 字典）
+def parse_planner_output(text: Any) -> dict[str, Any]:
+    r = parse_planner_action(text)
+    return {"should_reply": bool(r.get("should_reply")), "reason": r.get("thought") or r.get("reason") or ""}

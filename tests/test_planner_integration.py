@@ -27,7 +27,7 @@ class _Cfg(dict):
         pass
 
 
-def _make_plugin(cfg_overrides: dict | None = None, llm_reply: str = '{"should_reply": true, "reason": "开放梗可接"}') -> tuple[AttentionGatePlugin, dict]:
+def _make_plugin(cfg_overrides: dict | None = None, llm_reply: str = '{"thought": "开放梗有意思，想接一句", "action": "reply", "reply_intent": "接开放梗"}') -> tuple[AttentionGatePlugin, dict]:
     cfg = _Cfg(
         {
             "enable": True,
@@ -142,18 +142,19 @@ class _Ev:
 
 class PlannerPipelineTests(unittest.IsolatedAsyncioTestCase):
     async def test_planner_yes_dispatches_to_replyer_with_planner_clue(self) -> None:
-        p, calls = _make_plugin(llm_reply='{"should_reply": true, "reason": "群友抛出开放问题"}')
+        p, calls = _make_plugin(llm_reply='{"thought": "群友在问问题，挺想答的", "action": "reply", "reply_intent": "回应问题"}')
         ev = _Ev("晚上吃什么好呢", "m1")
         out = [x async for x in p.on_group_message(ev)]
         self.assertEqual(len(out), 1, "Planner YES should trigger main chat pipeline")
         self.assertEqual(len(calls["llm_generate"]), 1)
         self.assertEqual(calls["llm_generate"][0]["chat_provider_id"], "starryapi_kimi/kimi-k3.2-flash")
         # Replyer prompt contains Planner clue and target
-        self.assertIn("Planner 接话线索", out[0]["prompt"])
+        self.assertIn("引起了你的注意", out[0]["prompt"])
+        self.assertIn("你的想法是", out[0]["prompt"])
         self.assertIn("晚上吃什么好呢", out[0]["prompt"])
 
     async def test_planner_no_never_invokes_replyer_and_restores_cooldown(self) -> None:
-        p, calls = _make_plugin(llm_reply='{"should_reply": false, "reason": "群友在互相私聊"}')
+        p, calls = _make_plugin(llm_reply='{"thought": "大家在互相聊，不关我的事", "action": "no_reply"}')
         ev = _Ev("别理我", "m2")
         st = p._state("3001")
         before_cd = st["cooldown_until"]
@@ -176,19 +177,19 @@ class PlannerPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(out2, [])
 
     async def test_planner_provider_falls_back_to_followup_config_when_unset(self) -> None:
-        p, calls = _make_plugin({"judge_provider_id": "", "followup_judge_provider_id": "custom/judge"}, llm_reply='{"should_reply": false, "reason": "no"}')
+        p, calls = _make_plugin({"judge_provider_id": "", "followup_judge_provider_id": "custom/judge"}, llm_reply='{"thought": "不凑话", "action": "no_reply"}')
         await p._judge(_Ev("hi", "m5"), "3001", p._state("3001"), {"message_id": "m5", "sender_id": "2001", "sender_name": "甲", "content": "hi"})
         self.assertEqual(calls["llm_generate"][0]["chat_provider_id"], "custom/judge")
 
     async def test_unified_judge_provider_used_by_followup_too(self) -> None:
-        p, calls = _make_plugin({"judge_provider_id": "custom/judge"}, llm_reply='{"should_reply": false, "reason": "不接", "target_message_id": ""}')
+        p, calls = _make_plugin({"judge_provider_id": "custom/judge"}, llm_reply='{"thought": "不接", "action": "no_reply", "target_message_id": ""}')
         res = await p._followup_judge("3001", "机器人上一句", [{"message_id": "m1", "content": "接话", "sender_name": "乙", "ts": time.time()}])
         self.assertFalse(res["should_reply"])
         self.assertEqual(calls["llm_generate"][0]["chat_provider_id"], "custom/judge")
 
-    def test_schema_has_no_jev_keys_and_72_total_and_de_personalized(self) -> None:
+    def test_schema_has_no_jev_keys_and_76_total_and_de_personalized(self) -> None:
         schema = json.loads((ROOT / "_conf_schema.json").read_text(encoding="utf-8-sig"))
-        self.assertEqual(len(schema), 72)
+        self.assertEqual(len(schema), 76)
         for forbidden in ("model", "jev_provider_url", "judge_questions", "local_gate_mode", "vision_provider_id", "embedding_provider_id", "rerank_provider_id", "api_key"):
             self.assertNotIn(forbidden, schema, f"Jev legacy key still in schema: {forbidden}")
         raw = json.dumps(schema, ensure_ascii=False)
@@ -245,7 +246,7 @@ class GuardOnNewPrecheckTests(unittest.TestCase):
     def test_planner_prompt_contains_incomplete_turn_rule(self) -> None:
         import planner as pm
         sp = pm.build_planner_system_prompt(persona="测试", bot_names=["Bot"])
-        self.assertIn("话还没说完", sp)
+        self.assertIn("动作描述", sp)
 
     def test_schema_defaults_8s_debounce_and_guard_on_new(self) -> None:
         sc = json.loads((ROOT / "_conf_schema.json").read_text(encoding="utf-8-sig"))

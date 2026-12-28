@@ -52,18 +52,14 @@ class FollowUpPromptAttributionTests(unittest.TestCase):
         rp = fu.build_followup_reply_prompt(
             "别打，显卡还要涨价呢",
             "[19:14:46 #1423351220 _(´_`」 ∠)_] 假的吧",
-            "新消息紧随机器人关于显卡涨价的调侃提出质疑",
+            "回应她说的猫话题，开个轻松玩笑",
             trigger_sender="GPT Astra 6.3 Ultrafast",
             trigger_content="2027 年世界大战？补药啊",
-            live_context_text="[19:14] [Bot] GPT Astra: 2027 年世界大战？补药啊\n[19:14] (我) 星澜: 别打，显卡还要涨价呢",
         )
         self.assertIn("GPT Astra", rp)
         self.assertIn("2027 年世界大战", rp)
-        self.assertIn("(我)", rp)
-        # must NOT include judge's guess as authoritative clue or presumptuous header
         self.assertNotIn("群友在接你刚才的话】", rp)
-        self.assertNotIn("接话线索：", rp)
-        self.assertNotIn("新消息紧随机器人关于显卡涨价的调侃提出质疑", rp)
+        self.assertIn("本轮回复意图与方向", rp)
         self.assertIn("keep_silent", rp)
 
     def test_judge_prompt_has_short_skeptical_rule_and_negative_time_hint(self) -> None:

@@ -50,6 +50,7 @@ try:  # 包内加载
         attach_component,
         probe_service,
         provide_services,
+        require_service,
         requires_services,
     )
     from .service_protocol import SendGateControlService
@@ -85,6 +86,7 @@ except ImportError:  # 兼容测试直接 import main 的场景
         attach_component,
         probe_service,
         provide_services,
+        require_service,
         requires_services,
     )
     from service_protocol import SendGateControlService  # type: ignore[no-redef]
@@ -133,7 +135,7 @@ class _HabitatBridge:
 
 
 PLUGIN_NAME = "astrbot_plugin_attention_gate"
-VERSION = "0.15.3"
+VERSION = "0.16.0"
 LOG = f"[{PLUGIN_NAME}]"
 
 TRIGGER_QUOTE_EXTRA = "attention_quote_target"
@@ -746,6 +748,7 @@ class AttentionGatePlugin(Star):
                 "last_bot_reply": "",
                 "active_candidate_pending": None,
                 "sent_targets": deque(maxlen=50),
+                "plan_log": deque(maxlen=24),
                 "consecutive_quote": 0,
                 "consecutive_quote_at": 0.0,
             }
@@ -1413,96 +1416,77 @@ class AttentionGatePlugin(Star):
         self, group_id: str, bot_text: str, batch: list[dict[str, Any]],
         extra: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """续聊第 1 段判词：与主动 Planner 共用统一判词模型与超时。"""
-        ctx = self.context
-        provider_id = self._judge_provider_id()
-        if callable(getattr(ctx, "get_provider_by_id", None)):
-            try:
-                if ctx.get_provider_by_id(provider_id) is None:
-                    provider_id = ""
-            except Exception:
-                provider_id = ""
-
-        mgr = getattr(self, "_followup", None)
-        sess = mgr.session(group_id) if mgr is not None else None
-        umo = str((sess or {}).get("umo") or f"napcat:GroupMessage:{group_id}")
-        if not provider_id:
-            try:
-                provider_id = str(await ctx.get_current_chat_provider_id(umo) or "")
-            except Exception:
-                provider_id = ""
-
+        """续聊窗口判词：与主动 Planner 共用同一个统一 Planner 核心与三动作（reply / no_reply / wait）。"""
         extra = extra or {}
         bot_ts = _as_float(extra.get("bot_ts"), 0.0)
-        ti = extra.get("trigger_info") if isinstance(extra.get("trigger_info"), dict) else {}
-        bg_msgs = extra.get("bg_msgs") if isinstance(extra.get("bg_msgs"), list) else []
-        self_qq = str(getattr(self, "_last_self_id", "") or "")
-        timeout = max(1.0, _as_float(self._cfg("judge_timeout_seconds", planner_mod.DEFAULT_JUDGE_TIMEOUT_SECONDS), planner_mod.DEFAULT_JUDGE_TIMEOUT_SECONDS))
+        state = self._state(group_id)
+        buf = [x for x in list(state.get("buffer") or []) if isinstance(x, dict)]
+        bg = [x for x in (extra.get("bg_msgs") or []) if isinstance(x, dict)]
 
-        base_record = {
+        seen_ids: set[str] = set()
+        merged_ctx: list[dict[str, Any]] = []
+        for it in bg + buf + list(batch):
+            mid = str(it.get("message_id") or "")
+            if mid and mid in seen_ids:
+                continue
+            if mid:
+                seen_ids.add(mid)
+            merged_ctx.append(it)
+        bot_rec = {
+            "message_id": f"bot_{int(bot_ts)}",
+            "sender_name": self._bot_names()[0] if self._bot_names() else "机器人",
+            "sender_id": str(getattr(self, "_last_self_id", "") or ""),
+            "is_self": True, "content": bot_text, "ts": bot_ts, "time": "",
+        }
+        full_ctx = [bot_rec] + merged_ctx[-24:]
+
+        umo = f"napcat:GroupMessage:{group_id}"
+        try:
+            mgr = getattr(self, "_followup", None)
+            sess = mgr.session(group_id) if mgr is not None else None
+            if sess and sess.get("umo"):
+                umo = str(sess.get("umo"))
+        except Exception:
+            pass
+
+        timeout = max(2.0, _as_float(self._cfg("judge_timeout_seconds", 20.0), 20.0))
+        res = await self._run_planner_decision(
+            group_id=group_id,
+            context_records=full_ctx,
+            target_records=list(batch),
+            scene_kind="followup",
+            bot_last_text=bot_text,
+            umo=umo,
+            timeout=timeout,
+        )
+        act = str(res.get("action") or "no_reply")
+        chosen = str(res.get("chosen_message_id") or "")
+        should = act == "reply" and bool(chosen)
+        out = {
+            "should_reply": should,
+            "action": act,
+            "target_message_id": chosen if should else "",
+            "thought": str(res.get("thought") or ""),
+            "reply_intent": str(res.get("reply_intent") or ""),
+            "reply_style": str(res.get("reply_style") or "简短表达"),
+            "reason": "followup_judge_yes" if should else ("followup_judge_wait" if act == "wait" else f"followup_{act}"),
+        }
+        self._ledger({
             "ts": time.time(), "time": _now_text(), "group": group_id,
-            "sender": "followup", "sender_id": "", "message_id": "",
+            "sender": "followup", "sender_id": "", "message_id": chosen or "",
             "content": f"[followup batch x{len(batch)}]",
             "dry_run": self._gate_mode() != "enforce", "mode": self._gate_mode(),
             "action": "followup_judge",
-        }
-        try:
-            prepared_batch, judge_image_urls = await asyncio.to_thread(
-                followup_mod.prepare_judge_images, batch, max_images=4, max_side=1024
-            )
-            batch_text, kept = followup_mod.format_batch_lines(prepared_batch, bot_ts=bot_ts, self_qq=self_qq)
-            if not kept:
-                return {"should_reply": False, "reason": "empty_batch", "target_message_id": ""}
-            if not provider_id:
-                return {"should_reply": False, "reason": "no_provider", "target_message_id": ""}
-            background_text, _ = followup_mod.format_batch_lines(
-                bg_msgs[-24:], bot_ts=bot_ts, max_items=24, max_chars=2400, self_qq=self_qq
-            )
-            bt_time_str = time.strftime("%H:%M:%S", time.localtime(bot_ts)) if bot_ts else ""
-            system_prompt, user_prompt = followup_mod.build_judge_prompts(
-                bot_names=self._bot_names(), bot_text=bot_text, batch_text=batch_text,
-                bot_time_str=bt_time_str, trigger_sender=str(ti.get("sender") or ""),
-                trigger_time_str=str(ti.get("time_str") or ""), trigger_content=str(ti.get("content") or ""),
-                background_text=background_text, self_qq=self_qq,
-                trigger_context=str(ti.get("context_lines") or ""),
-                persona=self._persona(),
-                interest_summary=self._planner_interest_profile(group_id),
-            )
-        except Exception as exc:
-            logger.warning("%s 续聊判词输入构造异常: %s", LOG, exc)
-            return {"should_reply": False, "reason": f"judge_error:{type(exc).__name__}", "target_message_id": ""}
-
-        try:
-            resp = await asyncio.wait_for(
-                ctx.llm_generate(
-                    chat_provider_id=provider_id, prompt=user_prompt,
-                    system_prompt=system_prompt, image_urls=judge_image_urls or None,
-                    tools=None, fallback_provider_ids=[],
-                ),
-                timeout=timeout,
-            )
-        except Exception as exc:
-            r = dict(base_record)
-            r["reason"] = f"judge_error:{type(exc).__name__}"
-            r["act"] = False
-            r["followup"] = {"stage": "judge", "batch_count": len(kept), "provider_id": provider_id, "error": type(exc).__name__}
-            self._ledger(r)
-            return {"should_reply": False, "reason": f"judge_error:{type(exc).__name__}", "target_message_id": ""}
-
-        text_out = str(getattr(resp, "completion_text", "") or "")
-        decision = followup_mod.parse_judge_decision(text_out)
-        r = dict(base_record)
-        r["reason"] = "followup_judge_yes" if decision["should_reply"] else "followup_judge_no"
-        r["act"] = bool(decision["should_reply"])
-        r["followup"] = {
-            "stage": "judge", "batch_count": len(kept), "provider_id": provider_id,
-            "image_count": len(judge_image_urls), "bot_text_preview": str(bot_text or "")[:120],
-            "batch_preview": batch_text[:500], "judge_reason": decision["reason"],
-            "judge_target_message_id": decision.get("target_message_id") or "",
-            "raw_preview": text_out[:200],
-        }
-        self._ledger(r)
-        return decision
+            "act": bool(should),
+            "reason": out["reason"],
+            "followup": {
+                "stage": "planner_unified", "action": act, "batch_count": len(batch),
+                "provider_id": str(res.get("provider_id") or ""), "judge_reason": str(res.get("thought") or ""),
+                "reply_intent": out["reply_intent"], "judge_target_message_id": chosen if should else "",
+                "latency_ms": res.get("latency_ms"), "raw_preview": res.get("raw_preview"),
+            },
+        })
+        return out
 
     async def _followup_reply(
         self,
@@ -1567,6 +1551,13 @@ class AttentionGatePlugin(Star):
         }
         event.set_extra(TRIGGER_MARK_EXTRA, trigger_payload)
         event.set_extra("active_reply_triggered", trigger_payload)
+        event.set_extra("reply_turn_mode", "followup_allowed")
+        event.set_extra("reply_target_id", target_message_id)
+        event.set_extra("reply_context_injected", True)
+        event.set_extra("reply_turn_mode", "proactive_allowed")
+        event.set_extra("reply_turn_intent", str(prompt or ""))
+        event.set_extra("reply_target_id", target_message_id)
+        event.set_extra("reply_context_injected", True)
         if target_message_id:
             event.set_extra(TRIGGER_TARGET_EXTRA, target_message_id)
         mode = self._proactive_reply_mode()
@@ -1624,26 +1615,24 @@ class AttentionGatePlugin(Star):
         )
 
     def _planner_interest_profile(self, group_id: str = "") -> str:
-        """把兴趣配置整理成 Planner/续聊判词可读的兴趣引力文本（区分偏爱、随缘与被动话题，不做禁区）。"""
+        """兴趣引力文本（自然语言口味，不向模型展示机械权重分数）。"""
         try:
             parts: list[str] = []
             raw_int = self._cfg("interest_groups", [])
             groups = normalize_interest_groups(raw_int) if isinstance(raw_int, list) else normalize_interests(
                 self._json_cfg("global_interests", DEFAULT_GLOBAL_INTERESTS)
             )
-            active_like = [g for g in groups if g.get("proactive", True) and _as_float(g.get("weight"), 50) >= 60]
-            passive_int = [g for g in groups if not g.get("proactive", True)]
-            casual = [g for g in groups if g.get("proactive", True) and _as_float(g.get("weight"), 50) < 60]
-            def _fmt(g: dict[str, Any]) -> str:
-                kws = "、".join(str(k) for k in (g.get("keywords") or [])[:5] if k)
-                return f"{g['name']}(权重{int(_as_float(g.get('weight'), 50))}" + (f"：{kws})" if kws else ")")
-            if active_like:
-                parts.append("偏爱主动聊的方向（引力较强，沾边时更愿意开口）：" + "；".join(_fmt(g) for g in active_like))
-            if casual:
-                parts.append("一般/随缘兴趣（引力普通，不排斥但只在内容本身有具体笑点或戳中点时接）：" + "；".join(_fmt(g) for g in casual))
-            if passive_int:
-                parts.append("被动兴趣（不主动挑头，但别人聊到时也能接）：" + "；".join(g["name"] for g in passive_int))
-
+            fav = [g for g in groups if g.get("proactive", True) and _as_float(g.get("weight"), 50) >= 60]
+            normal = [g for g in groups if g.get("proactive", True) and _as_float(g.get("weight"), 50) < 60]
+            passive = [g for g in groups if not g.get("proactive", True)]
+            def _names(lst):
+                return "、".join(g["name"] for g in lst if g.get("name"))
+            if fav:
+                parts.append(f"平时比较喜欢、聊到会有兴致的：{_names(fav)}")
+            if normal:
+                parts.append(f"一般般、随缘看看的：{_names(normal)}（不排斥，但不会专门为了这些话题硬凑话）")
+            if passive:
+                parts.append(f"别人聊到也能跟着聊两句、但不会主动挑头的：{_names(passive)}")
             if group_id:
                 schemes = self._cfg("group_topic_schemes", None)
                 if isinstance(schemes, list):
@@ -1652,39 +1641,77 @@ class AttentionGatePlugin(Star):
                     profiles = self._json_cfg("group_profiles", normalize_group_schemes(DEFAULT_GROUP_TOPIC_SCHEMES))
                 prof = profiles.get(str(group_id)) if isinstance(profiles, dict) else None
                 raw_topics = prof.get("topics") if isinstance(prof, dict) else None
+                t_list = []
                 if isinstance(raw_topics, list):
-                    t_list = (
-                        [x for x in raw_topics if isinstance(x, dict) and x.get("name")]
-                        if raw_topics and isinstance(raw_topics[0], dict)
-                        else parse_topic_lines(raw_topics)
-                    )
-                else:
-                    t_list = []
-                g_active = [_fmt(t) for t in t_list if t.get("proactive", True)]
-                g_passive = [_fmt(t) for t in t_list if not t.get("proactive", True)]
-                if g_active:
-                    parts.append("本群偏爱的话题（适合主动搭话）：" + "；".join(g_active))
-                if g_passive:
-                    parts.append("本群被动/随缘话题（不要逢话题必凑，只在真有话想说或对方在跟你聊时接）：" + "；".join(g_passive))
+                    t_list = [x for x in raw_topics if isinstance(x, dict) and x.get("name")] if (raw_topics and isinstance(raw_topics[0], dict)) else parse_topic_lines(raw_topics)
+                ga = [t["name"] for t in t_list if t.get("proactive", True) and t.get("name")]
+                gp = [t["name"] for t in t_list if not t.get("proactive", True) and t.get("name")]
+                if ga:
+                    parts.append(f"在这个群里比较愿意聊的：{'、'.join(ga)}")
+                if gp:
+                    parts.append(f"在这个群里随缘看、不刻意凑的：{'、'.join(gp)}")
             return "\n".join(parts)
-        except Exception:  # noqa: BLE001
+        except Exception:
             return ""
 
-    async def _judge(
+    async def _habitat_mood_snapshot(self) -> str:
+        """只读查询 inner_habitat 内生状态服务，返回当前心情与精力摘要（纯内存查询，不调用模型）。"""
+        if not callable(globals().get("require_service")):
+            return ""
+        try:
+            svc = await require_service(
+                self.context, "acceleratoryue/astrbot_plugin_inner_habitat", "habitat-state", timeout=0
+            )
+            if svc is None:
+                return ""
+            st = await svc.status()
+            if not isinstance(st, dict):
+                return ""
+            mood = str(st.get("mood") or "").strip()
+            phase = str(st.get("bio_phase") or "").strip()
+            desire = float(st.get("reply_desire", 1.0) or 1.0)
+            parts = []
+            if mood:
+                parts.append(mood[:200])
+            if phase:
+                parts.append(f"精力状态 {phase}")
+            if desire < 0.6:
+                parts.append("当前说话欲望偏低，容易犯困或不想凑热闹")
+            elif desire > 1.15:
+                parts.append("当前精神状态比较活跃")
+            return "；".join(parts)[:300]
+        except Exception:
+            return ""
+
+
+    def _record_plan_action(self, group_id: str, thought: str, action: str, outcome: str) -> None:
+        try:
+            st = self._state(group_id)
+            pl = st.get("plan_log")
+            if pl is None:
+                pl = deque(maxlen=24)
+                st["plan_log"] = pl
+            pl.append({"ts": time.time(), "thought": str(thought or "")[:120], "action": action, "outcome": str(outcome or "")[:80]})
+        except Exception:
+            pass
+
+
+    async def _run_planner_decision(
         self,
-        event: AstrMessageEvent,
-        group_id: str,
-        state: dict[str, Any],
-        target: dict[str, Any],
         *,
+        group_id: str,
+        context_records: list[dict[str, Any]],
+        target_records: list[dict[str, Any]],
+        scene_kind: str = "proactive",
+        bot_last_text: str = "",
+        umo: str = "",
         timeout: float | None = None,
-        prefilter_reason: str = "",
-    ) -> tuple[bool, str, dict[str, Any]]:
-        """LLM Planner 门控：读上下文与目标（含图片），直接判该不该回。"""
-        self_qq = str(event.get_self_id() or "")
+        extra_image_urls: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """统一 Planner 决策核心（主动判词与续聊窗口共用同一模型、同一 Prompt、同一解析器）。"""
+        self_qq = str(getattr(self, "_last_self_id", "") or "")
         provider_id = self._judge_provider_id()
-        umo = str(getattr(event, "unified_msg_origin", "") or "")
-        if callable(getattr(self.context, "get_provider_by_id", None)):
+        if callable(getattr(self.context, "get_provider_by_id", None)) and provider_id:
             try:
                 if self.context.get_provider_by_id(provider_id) is None:
                     provider_id = ""
@@ -1696,72 +1723,97 @@ class AttentionGatePlugin(Star):
             except Exception:
                 provider_id = ""
         if not provider_id:
-            return False, "planner_no_provider", {}
+            return {"action": "no_reply", "should_reply": False, "thought": "无可用判词模型", "reason": "planner_no_provider", "engine": "llm_planner", "provider_id": ""}
 
         budget = timeout if timeout is not None else _as_float(
-            self._cfg("judge_timeout_seconds", planner_mod.DEFAULT_JUDGE_TIMEOUT_SECONDS),
-            planner_mod.DEFAULT_JUDGE_TIMEOUT_SECONDS,
+            self._cfg("judge_timeout_seconds", 20.0), 20.0
         )
-        budget = max(1.0, float(budget or 20.0))
+        budget = max(2.0, float(budget or 20.0))
 
-        window_items = max(4, _as_int(self._cfg("planner_context_items", 14), 14, 4))
-        t_mid = str(target.get("message_id") or "")
-        buf = list(state.get("buffer") or [])
-        target_pos = None
-        for idx in range(len(buf) - 1, -1, -1):
-            if str(buf[idx].get("message_id") or "") == t_mid:
-                target_pos = idx
-                break
-        prior = buf[:target_pos] if target_pos is not None else buf
-        ctx_text = planner_mod.format_planner_lines(
-            prior, self_qq=self_qq, target_ids={t_mid}, max_items=window_items,
+        bot_names = self._bot_names()
+        t_ids = {str(r.get("message_id") or "") for r in target_records if r.get("message_id")}
+        ctx_text, alias_map, _ = planner_mod.format_planner_numbered_lines(
+            context_records, bot_names=bot_names, self_qq=self_qq, target_ids=t_ids,
+            max_items=max(6, _as_int(self._cfg("planner_context_items", 14), 14, 4)),
         )
+        extra_lines: list[str] = []
+        idx_base = len(alias_map)
+        covered_mids = {str(v.get("message_id") or "") for v in alias_map.values()}
+        for tr in target_records:
+            mid = str(tr.get("message_id") or "")
+            if not mid or mid in covered_mids:
+                continue
+            idx_base += 1
+            al = f"m{idx_base}"
+            alias_map[al] = tr
+            covered_mids.add(mid)
+            sn = str(tr.get("sender_name") or "群友")
+            btag = "[Bot]" if (tr.get("is_bot") or tr.get("is_other_bot")) else ""
+            extra_lines.append(f"{al} [当前] {btag}{sn}: {str(tr.get('content') or '')[:240]}")
+        if extra_lines:
+            ctx_text = (ctx_text + "\n" + "\n".join(extra_lines)).strip()
 
-        extra_after = []
-        if target_pos is not None:
-            after_same = [
-                it for it in buf[target_pos + 1 : target_pos + 6]
-                if str(it.get("sender_id") or "") == str(target.get("sender_id") or "")
-                and not it.get("is_self")
-            ][:2]
-            for it in after_same:
-                extra_after.append(f"补充：{str(it.get('content') or '')[:200]}")
-        target_text = str(target.get("content") or "")[:600]
-        if extra_after:
-            target_text += "\n" + "\n".join(extra_after)
+        tsumm_lines: list[str] = []
+        for tr in target_records[:8]:
+            mid = str(tr.get("message_id") or "")
+            al = next((k for k, v in alias_map.items() if mid and str(v.get("message_id") or "") == mid), None)
+            tag_id = al or mid or "?"
+            sn = str(tr.get("sender_name") or "群友")
+            tsumm_lines.append(f"- {tag_id} 「{sn}」说：{str(tr.get('content') or '')[:240]}")
+        target_summary = "\n".join(tsumm_lines)
 
-        raw_imgs = [str(u) for u in (target.get("image_urls") or []) if str(u).strip()]
+        raw_imgs: list[str] = []
+        for tr in target_records:
+            for u in (tr.get("image_urls") or []):
+                su = str(u or "").strip()
+                if su and su not in raw_imgs:
+                    raw_imgs.append(su)
+        for u in (extra_image_urls or []):
+            if u and u not in raw_imgs:
+                raw_imgs.append(u)
         image_urls: list[str] = []
-        try:
-            prep_batch, image_urls = await asyncio.to_thread(
-                followup_mod.prepare_judge_images,
-                [{"content": target_text, "image_urls": raw_imgs}],
-                max_images=planner_mod.MAX_PLANNER_IMAGES,
-                max_side=1024,
-            )
-            if prep_batch:
-                target_text = str(prep_batch[0].get("content") or target_text)
-        except Exception as exc:
-            logger.debug("%s Planner 图片处理失败（按纯文本判）: %s", LOG, exc)
-            image_urls = [u for u in raw_imgs if u.startswith(("http://", "https://", "data:image/"))][:planner_mod.MAX_PLANNER_IMAGES]
+        target_text_preview = target_summary
+        if raw_imgs:
+            try:
+                prep, image_urls = await asyncio.to_thread(
+                    followup_mod.prepare_judge_images,
+                    [{"content": target_summary, "image_urls": raw_imgs[:planner_mod.MAX_PLANNER_IMAGES]}],
+                    max_images=planner_mod.MAX_PLANNER_IMAGES, max_side=1024,
+                )
+                if prep:
+                    target_text_preview = str(prep[0].get("content") or target_summary)
+            except Exception:
+                image_urls = [u for u in raw_imgs if u.startswith(("http://", "https://", "data:image/"))][:planner_mod.MAX_PLANNER_IMAGES]
 
-        sys_prompt, user_prompt = planner_mod.build_planner_prompts(
+        hab_mood = await self._habitat_mood_snapshot()
+        st = self._state(group_id)
+        plog_block = planner_mod.build_plan_log_block(list(st.get("plan_log") or []), limit=6)
+
+        sys_prompt = planner_mod.build_planner_system_prompt(
+            bot_names=bot_names,
             persona=self._persona(),
-            bot_names=self._bot_names(),
-            self_qq=self_qq,
-            context_text=ctx_text,
-            target_text=target_text,
-            target_sender=str(target.get("sender_name") or target.get("sender_id") or "群友"),
-            has_images=bool(image_urls),
+            behavior_style=str(self._cfg("behavior_style", "") or ""),
+            group_chat_prompt=str(self._cfg("group_chat_prompt", planner_mod.DEFAULT_GROUP_CHAT_PROMPT) or planner_mod.DEFAULT_GROUP_CHAT_PROMPT),
             interest_block=self._planner_interest_profile(group_id),
+            self_qq=self_qq,
+            scene_kind=scene_kind,
         )
+        user_parts = [planner_mod.build_planner_user_prompt(
+            numbered_context=ctx_text,
+            target_summary=target_text_preview,
+            plan_log_block=plog_block,
+            scene_kind=scene_kind,
+            bot_last_text=bot_last_text,
+        )]
+        if hab_mood:
+            user_parts.append(f"【你此刻的内生身心状态】\n{hab_mood}")
 
         t0 = time.monotonic()
         try:
             resp = await asyncio.wait_for(
                 self.context.llm_generate(
                     chat_provider_id=provider_id,
-                    prompt=user_prompt,
+                    prompt="\n\n".join(user_parts),
                     system_prompt=sys_prompt,
                     image_urls=image_urls or None,
                     tools=None,
@@ -1770,32 +1822,73 @@ class AttentionGatePlugin(Star):
                 timeout=budget,
             )
         except Exception as exc:
-            reason = f"planner_error:{type(exc).__name__}"
-            logger.debug("%s Planner 调用失败（fail-silent 不接）: %s", LOG, exc)
-            return False, reason, {"engine": "llm_planner", "provider_id": provider_id, "error": type(exc).__name__}
+            logger.debug("%s Planner 调用异常（fail-silent no_reply）: %s", LOG, exc)
+            self._record_plan_action(group_id, f"（判词异常 {type(exc).__name__}）", "no_reply", "未发言")
+            return {"action": "no_reply", "should_reply": False, "thought": "", "reason": f"planner_error:{type(exc).__name__}", "engine": "llm_planner", "provider_id": provider_id, "latency_ms": int((time.monotonic() - t0) * 1000)}
 
         raw_out = str(getattr(resp, "completion_text", "") or "")
-        decision = planner_mod.parse_planner_output(raw_out)
+        parsed = planner_mod.parse_planner_action(raw_out)
         latency_ms = int((time.monotonic() - t0) * 1000)
-        act = bool(decision.get("should_reply"))
-        reason = f"planner:{'yes' if act else 'no'}({decision.get('reason') or ''})"
-        action_tag = ACTION_REPLY if act else ACTION_SILENCE
-        detail = {
-            "engine": "llm_planner",
-            "provider_id": provider_id,
-            "latency_ms": latency_ms,
-            "planner_reason": decision.get("reason") or "",
-            "image_count": len(image_urls),
-            "raw_preview": raw_out[:200],
-            "decision": {
-                "action": action_tag,
-                "reason": reason,
-                "score": 1.0 if act else 0.0,
-                "decision_policy": "llm_planner",
-                "details": {"planner_reason": decision.get("reason") or "", "latency_ms": latency_ms},
-            },
+
+        chosen_raw = str(parsed.get("target_message_id") or "").strip()
+        chosen_mid = ""
+        if parsed["action"] == "reply":
+            if chosen_raw in alias_map and not alias_map[chosen_raw].get("is_self"):
+                chosen_mid = str(alias_map[chosen_raw].get("message_id") or "")
+            elif chosen_raw:
+                for r in context_records + target_records:
+                    if str(r.get("message_id") or "") == chosen_raw and not r.get("is_self"):
+                        chosen_mid = chosen_raw
+                        break
+            if not chosen_mid and target_records:
+                for tr in target_records:
+                    if not tr.get("is_self"):
+                        chosen_mid = str(tr.get("message_id") or "")
+                        break
+
+        parsed["chosen_message_id"] = chosen_mid
+        parsed["engine"] = "llm_planner"
+        parsed["provider_id"] = provider_id
+        parsed["latency_ms"] = latency_ms
+        parsed["raw_preview"] = raw_out[:240]
+        parsed["reason"] = f"planner:{parsed['action']}({parsed.get('thought') or ''})"
+        parsed["decision"] = {
+            "action": ACTION_REPLY if parsed["action"] == "reply" else (ACTION_WAIT if parsed["action"] == "wait" else ACTION_SILENCE),
+            "reason": parsed["reason"],
+            "score": 1.0 if parsed["action"] == "reply" else 0.0,
+            "decision_policy": "llm_planner_mai",
+            "details": {"thought": parsed.get("thought"), "reply_intent": parsed.get("reply_intent"), "latency_ms": latency_ms},
         }
-        return act, reason, detail
+        self._record_plan_action(
+            group_id,
+            parsed.get("thought") or "",
+            parsed["action"],
+            f"选定目标 {chosen_mid}" if parsed["action"] == "reply" and chosen_mid else ("主动决定保持沉默" if parsed["action"] == "no_reply" else "选择再等等看"),
+        )
+        return parsed
+
+
+    async def _judge(
+        self,
+        event: AstrMessageEvent,
+        group_id: str,
+        state: dict[str, Any],
+        target: dict[str, Any],
+        *,
+        timeout: float | None = None,
+        prefilter_reason: str = "",
+    ) -> tuple[bool, str, dict[str, Any]]:
+        """统一 Planner 主动判词入口（保持旧三元组签名供现有调度代码调用）。"""
+        res = await self._run_planner_decision(
+            group_id=group_id,
+            context_records=list(state.get("buffer") or []),
+            target_records=[target],
+            scene_kind="proactive",
+            umo=str(getattr(event, "unified_msg_origin", "") or ""),
+            timeout=timeout,
+        )
+        act = bool(res.get("action") == "reply" and res.get("chosen_message_id"))
+        return act, str(res.get("reason") or "planner:no"), res
 
     async def _current_conversation(self, event: AstrMessageEvent):
         manager = getattr(self.context, "conversation_manager", None)
@@ -1867,112 +1960,97 @@ class AttentionGatePlugin(Star):
     def _dispatch_prompt(
         self, group_id: str, state: dict[str, Any], target: dict[str, Any], reason: str
     ) -> str:
+        """MaiBot reply_group 式触发提示（方向与意图交接给 Replyer）。"""
+        bot_names = self._bot_names()
+        bot_name = bot_names[0] if bot_names else "机器人"
         window = _as_int(self._cfg("context_window", 20), 20, 1)
-        lines = []
-        for item in list(state["buffer"])[-window:]:
-            name = item.get("sender_name") or item.get("sender_id") or "?"
-            if item.get("is_self"):
-                name = f"{name}(我)"
-            lines.append(f"[#{item.get('message_id')}] {name}: {item.get('content')}")
-        planner_clue = str(reason or "").strip()
-        if planner_clue.startswith("planner:"):
-            planner_clue = planner_clue[len("planner:"):]
-        clue_line = f"（Planner 接话线索：{planner_clue}）\n" if planner_clue and planner_clue != "candidate" else ""
-        prompt = (
-            f"这是你主动决定接的一句话。\n{clue_line}"
-            f"目标消息 ID：{target.get('message_id')}，发送者：{target.get('sender_name')}。\n"
-            f"目标内容：{target.get('content')}\n"
-        )
-        other_bot_ids = {str(x).strip() for x in (self._cfg("other_bot_ids", []) or [])}
-        if str(target.get("sender_id") or "").strip() in other_bot_ids:
-            prompt += (
-                "（提示：这条目标消息来自另一个 Bot。跟它互相客套捧场容易来回刷屏，"
-                "如果只是普通寒暄捧场而你没有特别想接的，调用 keep_silent。）\n"
-            )
+        buf = list(state.get("buffer") or [])[-max(6, window):]
+        dlines: list[str] = []
+        for item in buf:
+            sn = str(item.get("sender_name") or item.get("sender_id") or "?")
+            is_me = bool(item.get("is_self"))
+            name = f"{bot_name}(你)" if is_me else sn
+            tags = ""
+            if not is_me and (item.get("is_other_bot") or item.get("is_bot")):
+                tags = "[Bot] "
+            elif not is_me:
+                pres = item.get("presence") if isinstance(item.get("presence"), dict) else {}
+                if pres.get("at_bot") or pres.get("quoted_bot"):
+                    tags = "[回你] "
+            t = str(item.get("time") or "")
+            if len(t) >= 8 and t[-8:].count(":") == 2:
+                t = t[-8:][:5]
+            content = str(item.get("content") or "")[:260]
+            dlines.append(f"[{t}] {tags}{name}：{content}（ID:{item.get('message_id')}）")
+        dialogue_block = "\n".join(dlines)
+
+        thought = ""
+        pstyle = str(target.get("__planner_style") or "简短表达").strip() or "简短表达"
+        r_clean = str(reason or "")
+        m_th = re.search(r"planner:reply\((.*)\)$", r_clean)
+        if m_th:
+            thought = m_th.group(1).strip()
+
+        t_name = str(target.get("sender_name") or "群友")
+        t_content = str(target.get("content") or "")
+        target_block = f"现在{t_name}说的：「{t_content}」。引起了你的注意。"
+
+        extra_blocks: list[str] = []
         q_info = target.get("_quoted_info") if isinstance(target.get("_quoted_info"), dict) else None
-        if q_info and (q_info.get("content") or q_info.get("image_sources")):
-            q_imgs = q_info.get("image_sources") or []
-            q_img_note = (
-                f"（原消息含 {len(q_imgs)} 张图片，已将原图附在下方图片列表最前面，即【引用图1】…【引用图{len(q_imgs)}】，请直接看图）"
-                if q_imgs else ""
+        if q_info and q_info.get("content"):
+            extra_blocks.append(
+                f"【目标消息引用的原消息（本次要接的话头在这）】{q_info.get('sender_name') or '对方'} 说的：「{q_info.get('content')}」\n"
+                "锚定提醒：对方用「引用」特意指回了这条原话，你要接的话头就是它；后续插进来的表情包或图片仅供感受气氛，不要把评论对象搞混。"
             )
-            prompt += (
-                "【目标消息引用的原消息（本次要接的话头在这）】\n"
-                f"原消息作者：{q_info.get('sender_name') or '群友'}（消息ID {q_info.get('message_id')}）\n"
-                f"原消息内容：{q_info.get('content')}{q_img_note}\n"
-                + (f"{q_info.get('forward_expanded')}\n" if q_info.get("forward_expanded") else "")
-                + "锚定提醒：对方用「引用」特意指回了上面这条原消息，你要接的话头就是它（以及其中的原图），"
-                "而不是在这之后紧接着插进来的表情包、图片或其它新话题。后续新插进来的内容仅供感受气氛，不要把评论对象搞混。\n"
+        turn = target.get("turn") if isinstance(target.get("turn"), list) else []
+        if len(turn) > 1:
+            extra_blocks.append(
+                "【对方连着发的几句话（合起来看）】\n" + "\n".join(f"- {x.get('content')}" for x in turn if isinstance(x, dict))
             )
-        turn = target.get("turn") or []
-        if isinstance(turn, list) and len(turn) > 1:
-            prompt += (
-                "目标消息所属的连续发言：\n"
-                + "\n".join(
-                    f"- {item.get('time', '')} {item.get('content', '')}"
-                    for item in turn
-                    if isinstance(item, dict)
-                )
-                + "\n"
-            )
-        batch = target.get("batch") or []
-        if isinstance(batch, list) and len(batch) > 1:
-            prompt += (
-                "等待窗口内同批到达的消息：\n"
-                + "\n".join(
-                    f"- {item.get('sender_name', '')}: {item.get('content', '')}"
-                    for item in batch
-                    if isinstance(item, dict)
-                )
-                + "\n"
-            )
-        unanswered = list(state.get("unanswered", ()))[-6:]
-        if unanswered:
-            prompt += (
-                "近期尚未回复的群聊：\n"
-                + "\n".join(
-                    f"- {item.get('sender_name', '')}: {item.get('content', '')}"
-                    for item in unanswered
-                    if isinstance(item, dict)
-                    and str(item.get("message_id") or "")
-                    != str(target.get("message_id") or "")
-                )
-                + "\n"
-            )
-        prompt += (
-            "先看清这句话是谁对谁说的，再按你自己真实的反应开口；"
-            "日常闲聊接话不用回应目标的全部意思，也不用站在旁边点评这段话本身，"
-            "只接你自己真有兴趣、跟你有关系、或者让你想起了自己那点事的那一点。"
-            "如果对方只是提出要求，接不接仍看你与对方的交情和自己的意愿，不必因为是请求就照办。"
-            "如果看完觉得只是不关己的场面话、跟你没什么关系、上下文不足或没有表达欲，调用 keep_silent。\n"
+
+        intent_text = str(target.get("__planner_intent") or "").strip() or thought or "顺着当前正在聊的话题，自然接一句自己想说的话"
+        pstyle_cfg = str(self._cfg("reply_style", "") or "").strip()
+        pstyle_block = (
+            "本轮篇幅：简短口语一两句就好，不要写成小作文。" if pstyle != "正常回复"
+            else "本轮篇幅：正常自然回复，说清楚即可不必冗长。"
         )
-        if self._use_target_only_prompt():
-            prompt += (
-                "群聊场景和最近对话由 Context Aware 负责注入；"
-                "你只需要针对目标消息自然接一句。\n"
-            )
-        else:
-            prompt += "最近群聊：\n" + "\n".join(lines) + "\n"
+
+        parts = [
+            "你正在群里聊天，下面是群里最近正在聊的内容，其中标注(你)的发言是你自己说的，请注意区分:",
+            dialogue_block,
+            target_block,
+        ]
+        parts.extend(extra_blocks)
+        parts.append(f"你的想法是：{thought or '觉得有点意思，想顺着接一句'}")
+        parts.append(f"本轮回复意图与方向（紧扣想法，用自己的口吻自然说）：\n{intent_text}")
+        if pstyle_cfg:
+            parts.append(f"说话风格参考：{pstyle_cfg[:200]}")
+        parts.append(pstyle_block)
+        parts.append("看清群里每句话是谁在说、在回谁（注意 [Bot]、[回你] 和引用关系）；只输出要发的话本身，不要解释过程。")
+        if str(target.get("sender_id") or "").strip() in {str(x) for x in (self._cfg("other_bot_ids", []) or [])}:
+            parts.append("（这条目标来自其他 Bot：只有当你真有特别想接的兴致时才回一句短的，客套捧场话就别回，可用 keep_silent。）")
         mode = self._proactive_reply_mode()
+        form_hint = ""
         if mode == "auto":
-            prompt += self._auto_mention_hint(state, target, group_id)
+            form_hint = self._auto_mention_hint(state, target, group_id)
+            # append intervening reminder lines from original auto_mention_hint (it already computes them)
         elif mode == "quote":
-            prompt += (
+            form_hint = (
                 "引用说明：本轮是主动回复，系统会自动引用目标消息。"
                 "不要输出 [quote]、[引用]、[reply] 或 [quote:消息ID] 等引用标签，"
-                "只输出正文。\n"
+                "只输出正文。"
             )
         elif mode == "at":
-            prompt += (
+            form_hint = (
                 "提及说明：本轮是主动回复，系统会自动 @ 目标发言者。"
-                "不要自己输出 [at]、[@] 或 [mention] 等标签，只输出正文。\n"
+                "不要自己输出 [at]、[@] 或 [mention] 等标签，只输出正文。"
             )
         else:
-            prompt += (
+            form_hint = (
                 "提及说明：本轮是主动回复，不引用也不 @，直接发一条普通消息。"
-                "不要输出 [quote]、[引用]、[at]、[@] 等标签，只输出正文。\n"
+                "不要输出 [quote]、[引用]、[at]、[@] 等标签，只输出正文。"
             )
-        return prompt + "不要长篇解释；日常闲聊不用面面俱到，没表达欲或觉得事不关己就调用 keep_silent。"
+        return "\n\n".join(parts) + "\n\n" + form_hint + "\n不要长篇解释；日常闲聊不用面面俱到，没表达欲或觉得事不关己就调用 keep_silent。"
 
     def _auto_mention_hint(
         self,
@@ -2208,10 +2286,14 @@ class AttentionGatePlugin(Star):
             "target_message_id": str(record.get("message_id") or ""),
             "prefilter": prefilter_reason,
         }
+        target_message_id = str(record.get("message_id") or "")
         event.set_extra(TRIGGER_MARK_EXTRA, trigger_payload)
         event.set_extra("active_reply_triggered", trigger_payload)
+        event.set_extra("reply_turn_mode", "proactive_allowed")
+        event.set_extra("reply_turn_intent", str(record.get("__planner_intent") or reason or ""))
+        event.set_extra("reply_target_id", target_message_id)
+        event.set_extra("reply_context_injected", True)
         mode = self._proactive_reply_mode()
-        target_message_id = str(record.get("message_id") or "")
         # 目标 ID 始终记账：发送后写入 sent_targets，发送前复核按它取快照。
         event.set_extra(TRIGGER_TARGET_EXTRA, target_message_id)
         if mode == "quote":
@@ -2882,6 +2964,8 @@ class AttentionGatePlugin(Star):
             self._ledger(ledger)
             return
 
+        target['__planner_intent'] = str(detail.get('reply_intent') or '')
+        target['__planner_style'] = str(detail.get('reply_style') or '简短表达')
         prompt, provider_id = await self._commit_active_dispatch(
             event, state, group_id, target, reason, prefilter_reason
         )
@@ -3356,6 +3440,19 @@ class AttentionGatePlugin(Star):
             )
             self._ledger(ledger)
             return False
+        chosen_mid = str(detail.get("chosen_message_id") or "").strip()
+        if act and chosen_mid and chosen_mid != target_id:
+            alt_target = self._find_buffer_record(group_id, chosen_mid)
+            if alt_target is not None and not alt_target.get("is_self"):
+                target = alt_target
+                target_id = chosen_mid
+                ledger["message_id"] = target_id
+                ledger["content"] = target.get("content", "")
+                ledger["sender"] = target.get("sender_name", "")
+                payload["message_id"] = target_id
+                payload["planner_rebound_target"] = True
+        target['__planner_intent'] = str(detail.get('reply_intent') or '')
+        target['__planner_style'] = str(detail.get('reply_style') or '简短表达')
         try:
             prompt, provider_id = await self._commit_active_dispatch(
                 event, state, group_id, target, reason, prefilter_reason
@@ -3569,6 +3666,18 @@ class AttentionGatePlugin(Star):
 
     @filter.on_waiting_llm_request(priority=900000)
     async def on_send_gate_waiting(self, event: AstrMessageEvent) -> None:
+        # 防抖折中：明确 @/引用本机器人的直接对话缩短安静窗口上限（普通消息仍走原安静窗口）
+        try:
+            if not event.is_private_chat():
+                self_qq = str(event.get_self_id() or "")
+                for comp in (event.get_messages() or []):
+                    if (isinstance(comp, At) and str(comp.qq or "") == self_qq) or (
+                        isinstance(comp, Reply) and str(getattr(comp, "sender_id", "") or "") == self_qq
+                    ):
+                        event.set_extra("_attention_direct_reply_cap", True)
+                        break
+        except Exception:
+            pass
         await self._send_gate.observe_waiting(event)
 
     @filter.on_llm_request(priority=900000)

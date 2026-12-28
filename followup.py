@@ -512,6 +512,8 @@ def build_followup_reply_prompt(
             + live_context_text.strip()
         )
     parts.append(f"你刚才在群里说：「{str(bot_text or '')[:600]}」")
+    if reason:
+        parts.append(f"本轮回复意图与方向（Planner 给你的想法方向，用自己的话自然说，不要复述意图本身）：\n{reason[:200]}")
     if trigger_sender or trigger_content:
         parts.append(
             f"（补充说明：你上面那句话当时是在接「{trigger_sender or '群友'}」说的「{str(trigger_content or '')[:200]}」，"
@@ -1048,7 +1050,14 @@ class FollowUpManager:
                         },
                     )
                     if not decision.get("should_reply"):
-                        # 跨档背景保留：判 NO 的批次存入背景区供下一档理解指代（不断档，且不重复判旧话）
+                        act_kind = str(decision.get("action") or ("wait" if not str(decision.get("reason") or "").startswith("followup_no_reply") else "no_reply"))
+                        # 兼容旧测试直接返回 {"should_reply": False}（不带 action 字段）：视为 wait 继续走退避梯度
+                        if "action" not in decision:
+                            act_kind = "wait"
+                        if act_kind == "no_reply":
+                            self._emit(group_id, {"event": "planner_no_reply_end", "gen": gen})
+                            self._close_if_current(group_id, gen)
+                            return
                         bg = s.setdefault("bg_msgs", [])
                         bg.extend(batch[-20:])
                         if len(bg) > 24:
@@ -1073,7 +1082,7 @@ class FollowUpManager:
                     prompt = build_followup_reply_prompt(
                         bot_text,
                         batch_text,
-                        str(decision.get("reason") or ""),
+                        str(decision.get("reply_intent") or decision.get("thought") or decision.get("reason") or ""),
                         trigger_sender=str((s.get("trigger_info") or {}).get("sender") or ""),
                         trigger_content=str((s.get("trigger_info") or {}).get("content") or ""),
                     )

@@ -40,26 +40,24 @@ class InterestProfileTests(unittest.TestCase):
             }
         )
         txt = p._planner_interest_profile("12345")
-        self.assertIn("解题与琢磨(权重75", txt)
-        self.assertIn("偏爱主动聊的方向", txt)
-        self.assertIn("轻松闲聊(权重45", txt)
-        self.assertIn("一般/随缘兴趣", txt)
+        self.assertIn("解题与琢磨", txt)
+        self.assertIn("平时比较喜欢", txt)
+        self.assertIn("轻松闲聊", txt)
+        self.assertIn("一般般", txt)
         # passive group topic is included as casual topic, NOT hard-banned
         self.assertIn("群友日常", txt)
         self.assertNotIn("严禁", txt)
-        self.assertIn("被动", txt)
+        self.assertIn("随缘", txt)
 
     def test_planner_prompt_injects_interest_block_and_anti_parrot_rules(self) -> None:
-        ib = "偏爱主动聊的方向：鲸鱼与摸鱼(权重70)\n本群被动/随缘话题：群友日常(权重45)"
+        ib = "比较喜欢鲸鱼与摸鱼；本群随缘看群友日常"
         sp = pm.build_planner_system_prompt(
             persona="我是鲸鱼娘，喜欢海与星星", bot_names=["星澜"], interest_block=ib
         )
-        self.assertIn("鲸鱼与摸鱼(权重70)", sp)
-        self.assertIn("引力参考，不是话题禁区", sp)
-        self.assertIn("【不是禁区】", sp)
-        self.assertIn("反接梗机器", sp)
-        self.assertIn("万能客套", sp)
-        self.assertIn("冷场就让它冷着", sp)
+        self.assertIn("鲸鱼与摸鱼", sp)
+        self.assertIn("口味引力参考，不是话题禁区", sp)
+        self.assertIn("你的性格", sp)
+        self.assertIn("动作描述", sp)
 
     def test_planner_prompt_degrades_cleanly_when_interest_empty(self) -> None:
         sp = pm.build_planner_system_prompt(persona="普通助手", bot_names=["Bot"], interest_block="")
@@ -77,9 +75,9 @@ class InterestProfileTests(unittest.TestCase):
         self.assertIn("嘴硬心软的鲸鱼娘", sysp)
         self.assertIn("鲸鱼与深海", sysp)
 
-    def test_schema_72_keys_all_grouped_and_no_removed_dead_keys(self) -> None:
+    def test_schema_76_keys_all_grouped_and_no_removed_dead_keys(self) -> None:
         sc = json.loads((ROOT / "_conf_schema.json").read_text(encoding="utf-8-sig"))
-        self.assertEqual(len(sc), 72)
+        self.assertEqual(len(sc), 76)
         for gone in ("followup_judge_timeout_seconds", "send_gate_revalidate_proactive", "send_gate_revalidate_failure_policy", "api_key", "model", "judge_questions"):
             self.assertNotIn(gone, sc)
         for k, v in sc.items():
